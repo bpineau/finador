@@ -1511,3 +1511,29 @@ Même lot, la synchro GitHub (`remote/sync.go`) note dans son état le sha256
 des octets connus du distant (`synced`) : une copie qui en diffère contient
 des changements locaux même si `dirty` dit le contraire (sauvegarde coupée
 avant son push, ou survenue pendant un push), et un pull ne l'écrase jamais.
+
+## D57 - Synchro GitHub : aucune version d'API figée, lecture par blob au-delà de 1 Mo
+
+*2026-11-25.*
+
+**Le symptôme :** le client GitHub envoyait `X-GitHub-Api-Version: 2022-11-28`.
+GitHub annonce la fin du support de cette version au 10 mars 2028, et une
+requête qui nomme une version retirée reçoit `410 Gone` : chaque `sync`
+aurait échoué ce jour-là, et un APK Android installé ne se recompile pas.
+Par ailleurs, au-delà de 1 Mo, le type par défaut n'est plus servi par
+Contents : un ledger devenu gros n'aurait plus été lisible, avec une erreur
+lue comme un refus de token.
+
+**La règle retenue :** aucun en-tête de version. Une requête sans version
+passe à la plus ancienne version encore supportée quand GitHub en retire une
+(page « API versions » de la doc GitHub). Contents est lu avec
+`application/vnd.github.object+json`, qui au-delà de 1 Mo renvoie
+`encoding: "none"` et un contenu vide ; les octets viennent alors de
+`git/blobs/<sha>`, du SHA exact que Contents a listé, pour qu'un push
+concurrent ne puisse pas associer d'autres octets à cette version. Un blob
+introuvable est une erreur, jamais `ErrRemoteMissing` (qui autoriserait la
+création d'un ledger à côté du vrai). Chemin et branche sont échappés.
+**Écarté :** figer `2026-03-10`, qui recule l'échéance sans la supprimer.
+**Accepté :** une requête sans version peut changer de comportement quand
+GitHub retire une version ; Contents, métadonnées du dépôt et blobs se
+revérifient à ce moment-là. **Android** fait de même dans `GitHubBackend.kt`.

@@ -554,3 +554,122 @@ func TestEndpointsDefaultToTheGitHubAPI(t *testing.T) {
 		t.Errorf("repoURL = %q, want %q", got, want)
 	}
 }
+
+// No dated API version is pinned: GitHub answers 410 Gone to a retired one
+// (D57). Contents is asked for the object media type, the only JSON shape it
+// still serves above 1 MB.
+func TestFetchSendsNoAPIVersionAndAsksForTheObjectType(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if v := r.Header.Get("X-GitHub-Api-Version"); v != "" {
+			t.Errorf("X-GitHub-Api-Version = %q, want none", v)
+		}
+		if got := r.Header.Get("Accept"); got != objectMediaType {
+			t.Errorf("Accept = %q, want %q", got, objectMediaType)
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"content": base64.StdEncoding.EncodeToString([]byte("x")), "sha": "s", "encoding": "base64",
+		})
+	}))
+	defer srv.Close()
+	if _, _, err := newTestClient(srv.URL).Fetch(context.Background()); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+}
+
+// Above 1 MB, Contents returns metadata with encoding "none"; the bytes come
+// from the blob of that exact SHA.
+func TestFetchLargeFileReadsTheBlobBySHA(t *testing.T) {
+	const content = "a ledger above one megabyte"
+	const sha = "0123abcd"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/alice/data/contents/portfolio.fin":
+			json.NewEncoder(w).Encode(map[string]any{"content": "", "sha": sha, "encoding": "none"})
+		case "/repos/alice/data/git/blobs/" + sha:
+			if got := r.Header.Get("Accept"); got != jsonMediaType {
+				t.Errorf("blob Accept = %q, want %q", got, jsonMediaType)
+			}
+			json.NewEncoder(w).Encode(map[string]any{
+				"content": base64.StdEncoding.EncodeToString([]byte(content)), "sha": sha, "encoding": "base64",
+			})
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	data, v, err := newTestClient(srv.URL).Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if string(data) != content || v != sha {
+		t.Errorf("Fetch = %q, %q; want %q, %q", data, v, content, sha)
+	}
+}
+
+// A blob that cannot be read is an error, never ErrRemoteMissing (which would
+// let a caller create a new ledger beside the real one), and a blob of another
+// version is refused.
+func TestFetchLargeFileBlobFailures(t *testing.T) {
+	cases := []struct {
+		name string
+		blob func(w http.ResponseWriter)
+		want string
+	}{
+		{"missing blob", func(w http.ResponseWriter) { w.WriteHeader(http.StatusNotFound) }, "not found"},
+		{"other version", func(w http.ResponseWriter) {
+			json.NewEncoder(w).Encode(map[string]any{"content": "eA==", "sha": "other", "encoding": "base64"})
+		}, "want \"s1\""},
+		{"unknown encoding", func(w http.ResponseWriter) {
+			json.NewEncoder(w).Encode(map[string]any{"content": "x", "sha": "s1", "encoding": "utf-8"})
+		}, "unsupported content encoding"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "/git/blobs/") {
+					c.blob(w)
+					return
+				}
+				json.NewEncoder(w).Encode(map[string]any{"content": "", "sha": "s1", "encoding": "none"})
+			}))
+			defer srv.Close()
+			_, _, err := newTestClient(srv.URL).Fetch(context.Background())
+			if err == nil || errors.Is(err, ErrRemoteMissing) || !strings.Contains(err.Error(), c.want) {
+				t.Errorf("error = %v, want one containing %q and not ErrRemoteMissing", err, c.want)
+			}
+		})
+	}
+}
+
+// Path segments and the branch are escaped, so a space, '#' or '?' in a file
+// name, or a '/' in a branch, reaches GitHub as itself.
+func TestFetchAndPushEscapeThePathAndBranch(t *testing.T) {
+	var paths, refs []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.EscapedPath())
+		refs = append(refs, r.URL.Query().Get("ref"))
+		json.NewEncoder(w).Encode(map[string]any{
+			"content": map[string]any{"sha": "n"}, "sha": "s",
+		})
+	}))
+	defer srv.Close()
+	c := newTestClient(srv.URL)
+	c.Path, c.Branch = "my dir/ledger #1?.fin", "feature/x&y"
+
+	// Fetch fails to decode the push-shaped body; only the request matters here.
+	_, _, _ = c.Fetch(context.Background())
+	if _, err := c.Push(context.Background(), []byte("d"), "", "m"); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	want := "/repos/alice/data/contents/my%20dir/ledger%20%231%3F.fin"
+	for i, p := range paths {
+		if p != want {
+			t.Errorf("request %d path = %q, want %q", i, p, want)
+		}
+	}
+	if refs[0] != "feature/x&y" {
+		t.Errorf("ref = %q, want %q", refs[0], "feature/x&y")
+	}
+}

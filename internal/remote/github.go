@@ -5,18 +5,27 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
 
+// No X-GitHub-Api-Version header is sent, on purpose (decision D57): a pinned
+// version answers 410 Gone once GitHub retires it, while an unversioned request
+// moves to the oldest version still supported.
 const (
 	defaultBaseURL     = "https://api.github.com"
-	githubAPIVersion   = "2022-11-28"
 	defaultHTTPTimeout = 15 * time.Second
 	retryWait          = 500 * time.Millisecond
+
+	jsonMediaType = "application/vnd.github+json"
+	// objectMediaType is the one JSON media type the Contents GET still serves
+	// above 1 MB, with an empty content and encoding "none" (see Fetch).
+	objectMediaType = "application/vnd.github.object+json"
 )
 
 // GitHubClient implements Backend via the GitHub Contents API.
@@ -50,13 +59,14 @@ func (g *GitHubClient) Describe() string {
 	return fmt.Sprintf("github:%s/%s/%s@%s", g.Owner, g.Repo, g.Path, g.Branch)
 }
 
-// contentsURL returns the API URL for this client's file.
+// contentsURL returns the API URL for this client's file. Each path segment is
+// escaped on its own, so a space, '#' or '?' in a file name stays in the path.
 func (g *GitHubClient) contentsURL() string {
-	base := g.BaseURL
-	if base == "" {
-		base = defaultBaseURL
+	segments := strings.Split(g.Path, "/")
+	for i, s := range segments {
+		segments[i] = url.PathEscape(s)
 	}
-	return fmt.Sprintf("%s/repos/%s/%s/contents/%s", base, g.Owner, g.Repo, g.Path)
+	return g.repoURL() + "/contents/" + strings.Join(segments, "/")
 }
 
 // repoURL returns the API URL for the repository metadata.
@@ -65,7 +75,7 @@ func (g *GitHubClient) repoURL() string {
 	if base == "" {
 		base = defaultBaseURL
 	}
-	return fmt.Sprintf("%s/repos/%s/%s", base, g.Owner, g.Repo)
+	return fmt.Sprintf("%s/repos/%s/%s", base, url.PathEscape(g.Owner), url.PathEscape(g.Repo))
 }
 
 // CheckAccess verifies the token can reach the repository via a metadata GET -
@@ -91,11 +101,13 @@ func (g *GitHubClient) CheckAccess(ctx context.Context) error {
 	}
 }
 
-// setHeaders adds the required GitHub API request headers.
+// setHeaders adds the required GitHub API request headers, keeping an Accept
+// the request builder chose.
 func (g *GitHubClient) setHeaders(req *http.Request) {
 	req.Header.Set("Authorization", "Bearer "+g.Token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", githubAPIVersion)
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", jsonMediaType)
+	}
 }
 
 // doWithRetry executes req and retries once on 5xx or 429 with a short backoff.
@@ -131,42 +143,44 @@ func (g *GitHubClient) doWithRetry(ctx context.Context, buildReq func() (*http.R
 	}
 }
 
-// fetchResponse is the JSON shape returned by the Contents GET endpoint.
+// fetchResponse is the JSON shape shared by the Contents GET endpoint and the
+// Git blobs endpoint.
 type fetchResponse struct {
-	Content string `json:"content"` // base64, may contain \n
-	SHA     string `json:"sha"`
+	Content  string `json:"content"` // base64, may contain \n
+	SHA      string `json:"sha"`
+	Encoding string `json:"encoding"` // "base64"; "none" when Contents omits a file above 1 MB
 }
 
 // Fetch downloads the file from GitHub and returns its decoded content and
 // current SHA as Version. Returns ErrRemoteMissing on 404, ErrRemoteAuth on
 // 401/403, ErrOffline on transport errors, and a descriptive error for other
 // non-2xx statuses.
+//
+// Above 1 MB, Contents returns the metadata alone; the bytes are then read
+// from the Git blob of that exact SHA, so a push landing between the two
+// requests cannot pair new bytes with the old Version.
 func (g *GitHubClient) Fetch(ctx context.Context) ([]byte, Version, error) {
-	url := g.contentsURL() + "?ref=" + g.Branch
-
-	resp, err := g.doWithRetry(ctx, func() (*http.Request, error) {
-		return http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	})
+	fr, err := g.getJSON(ctx, "github fetch", g.contentsURL()+"?ref="+url.QueryEscape(g.Branch), objectMediaType)
 	if err != nil {
 		return nil, "", err
 	}
-	defer resp.Body.Close()
-
-	switch resp.StatusCode {
-	case http.StatusOK:
-		// handled below
-	case http.StatusNotFound:
-		return nil, "", ErrRemoteMissing
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return nil, "", ErrRemoteAuth
-	default:
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, "", fmt.Errorf("github fetch: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	if fr.Encoding == "none" {
+		sha := fr.SHA
+		fr, err = g.getJSON(ctx, "github blob", g.repoURL()+"/git/blobs/"+url.PathEscape(sha), jsonMediaType)
+		if errors.Is(err, ErrRemoteMissing) {
+			// The blob of a file Contents just listed: not a missing ledger,
+			// which would license creating a new one beside it.
+			return nil, "", fmt.Errorf("github blob %s: not found", sha)
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		if fr.SHA != sha {
+			return nil, "", fmt.Errorf("github blob: got version %q, want %q", fr.SHA, sha)
+		}
 	}
-
-	var fr fetchResponse
-	if err := json.NewDecoder(resp.Body).Decode(&fr); err != nil {
-		return nil, "", fmt.Errorf("github fetch: decode response: %w", err)
+	if fr.Encoding != "" && fr.Encoding != "base64" {
+		return nil, "", fmt.Errorf("github fetch: unsupported content encoding %q", fr.Encoding)
 	}
 
 	// The base64 content may contain newlines; strip whitespace before decoding.
@@ -181,6 +195,40 @@ func (g *GitHubClient) Fetch(ctx context.Context) ([]byte, Version, error) {
 		return nil, "", fmt.Errorf("github fetch: base64 decode: %w", err)
 	}
 	return data, Version(fr.SHA), nil
+}
+
+// getJSON GETs target with the given Accept and decodes a fetchResponse. The
+// statuses map as in Fetch; what labels the errors.
+func (g *GitHubClient) getJSON(ctx context.Context, what, target, accept string) (fetchResponse, error) {
+	resp, err := g.doWithRetry(ctx, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", accept)
+		return req, nil
+	})
+	if err != nil {
+		return fetchResponse{}, err
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return fetchResponse{}, ErrRemoteMissing
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return fetchResponse{}, ErrRemoteAuth
+	default:
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fetchResponse{}, fmt.Errorf("%s: HTTP %d: %s", what, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var fr fetchResponse
+	if err := json.NewDecoder(resp.Body).Decode(&fr); err != nil {
+		return fetchResponse{}, fmt.Errorf("%s: decode response: %w", what, err)
+	}
+	return fr, nil
 }
 
 // pushRequest is the JSON body for the Contents PUT endpoint.
@@ -203,7 +251,7 @@ type pushResponse struct {
 // file. Returns the new SHA as Version. Returns ErrRemoteConflict on 409/422,
 // ErrRemoteAuth on 401/403, ErrOffline on transport errors.
 func (g *GitHubClient) Push(ctx context.Context, data []byte, base Version, message string) (Version, error) {
-	url := g.contentsURL()
+	target := g.contentsURL()
 
 	body := pushRequest{
 		Message: message,
@@ -217,7 +265,7 @@ func (g *GitHubClient) Push(ctx context.Context, data []byte, base Version, mess
 	}
 
 	resp, err := g.doWithRetry(ctx, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(bodyBytes))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, bytes.NewReader(bodyBytes))
 		if err != nil {
 			return nil, err
 		}

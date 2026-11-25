@@ -153,6 +153,8 @@ cmd/finador → cli ─┬→ store ──→ domain
   inside the write lock.
 - **remote** - GitHub sync of the encrypted bytes (never decrypts). The working
   copy and its state sidecar live under `<user-cache>/finador/checkout/`.
+  Requests carry no `X-GitHub-Api-Version` (decision D57): never pin one, a
+  retired version answers 410 Gone to every sync.
 
 ## Invariants - do not break
 

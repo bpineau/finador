@@ -800,8 +800,10 @@ local mode for a single invocation, whatever the config says.
   last-writer-wins by timestamp); a genuine same-field/same-instant clash prompts you to choose.
 - **Bad/missing token** → `github authentication failed` (run `finador remote login`) - reported
   distinctly from being offline.
-- The GitHub Contents API caps a file at ~1 MB; the ledger (market cache excluded) stays well
-  under it. `finador lock` forgets both cached passwords and the GitHub token.
+- Above 1 MB the GitHub Contents API returns a file's metadata alone; `finador` then reads the
+  ledger from its Git blob, by the exact SHA it was listed with. The ledger (market cache
+  excluded) normally stays well under it. `finador lock` forgets both cached passwords and the
+  GitHub token.
 - **Already have a local file?** `init` starts fresh and `sync` only pulls an existing remote -
   neither imports a pre-existing `~/.local/share/finador/finador.fin`. Migrate it with **`finador remote adopt`**,
   which uploads the encrypted file as-is (no password needed) and installs it as the working
