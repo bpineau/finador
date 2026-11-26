@@ -837,7 +837,7 @@ date,kind,account,asset,quantity,price,amount,currency,group,note
 ```
 
 - `kind` ∈ `buy, sell, deposit, withdraw, dividend, fee, statement`.
-- Give `price` (unit) or `amount` (total); the other is derived.
+- Give the total in `amount`, or give a unit `price` and a nonzero `quantity` to calculate the total.
 - Accounts must be declared first (`account add`): an unknown one fails the
   import. Unknown assets are created on the fly (as securities with the
   reference as ticker).

@@ -248,3 +248,14 @@ func TestImportCSVRejectsMalformedTrade(t *testing.T) {
 		}
 	}
 }
+
+func TestCSVUnitPriceNeedsQuantity(t *testing.T) {
+	for _, kind := range []string{"deposit", "withdraw", "statement", "fee"} {
+		b := domain.NewBook()
+		addAccount(t, b, "Envelope", domain.EUR)
+		csv := "date,kind,account,price\n2026-04-01," + kind + ",Envelope,18.75\n"
+		if _, _, err := ImportCSV(b, strings.NewReader(csv)); err == nil {
+			t.Errorf("%s imported a zero amount from a unit price without a quantity", kind)
+		}
+	}
+}

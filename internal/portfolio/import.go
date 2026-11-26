@@ -16,8 +16,8 @@ import (
 
 // ImportCSV reads header-mapped transactions: date, kind, account, asset,
 // quantity, price, amount, currency, group, note - in any column order.
-// Unknown accounts and assets are created on the fly; lines whose content
-// hash is already in the book are skipped.
+// Accounts must already exist. Unknown assets are created on the fly.
+// Lines whose content hash is already in the book are skipped.
 func ImportCSV(b *domain.Book, r io.Reader) (added, skipped int, err error) {
 	cr := csv.NewReader(r)
 	cr.TrimLeadingSpace = true
@@ -112,6 +112,9 @@ func rowToTx(b *domain.Book, get func(string) string) (domain.Transaction, error
 			return zero, fmt.Errorf("invalid amount %q: %w", get("amount"), err)
 		}
 	case get("price") != "":
+		if tx.Quantity.IsZero() {
+			return zero, errors.New("unit price requires a nonzero quantity; give the total in amount")
+		}
 		price, err := decimal.NewFromString(get("price"))
 		if err != nil {
 			return zero, fmt.Errorf("invalid price %q: %w", get("price"), err)
