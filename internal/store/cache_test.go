@@ -50,8 +50,7 @@ func TestMarketCacheRoundTripsViaSidecar(t *testing.T) {
 
 // A sidecar sealed under an older magic is a cache of another version: it
 // decrypts fine but is ignored, so the next refresh rebuilds every series
-// from its floor (D55: the FX crosses cached before pofo v0.2.88 are
-// misdated, and an incremental refresh never rewrites them).
+// from its floor, including quotes corrected by a new provider version.
 func TestOlderCacheVersionIsIgnored(t *testing.T) {
 	t.Setenv("FINADOR_CACHE_DIR", t.TempDir())
 	path := filepath.Join(t.TempDir(), "v.fin")
@@ -77,7 +76,7 @@ func TestOlderCacheVersionIsIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const older = "FINCACHE2"
+	const older = "FINCACHE3"
 	old := g.Seal(append([]byte(older), nonce...), nonce, plain, []byte(older))
 	if err := os.WriteFile(p, old, 0o600); err != nil {
 		t.Fatal(err)

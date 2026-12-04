@@ -249,7 +249,7 @@ cmd/finador → cli ─┬→ store ──→ domain
 - **A fix to already-fetched data needs a cache bump** (D55). The incremental
   refresh only rewrites from the last point and nothing watches an FX history
   for change, so a pofo fix that moves past quotes reaches the cache only when
-  `store.cacheMagic` changes (FINCACHE3 since pofo v0.2.88): an older sidecar
+  `store.cacheMagic` changes (FINCACHE4 since pofo v0.2.106): an older sidecar
   is ignored and the next refresh rebuilds it. Update FORMAT.md §7 with it.
 - **`--exclude` / `--asset` narrow an envelope, so its latent tax stops being
   defined**: `Scope.wholeEnvelopes` gates the exact rule, and a narrowed scope
