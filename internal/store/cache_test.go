@@ -105,3 +105,34 @@ func TestMissingSidecarIsEmptyMarketNoError(t *testing.T) {
 		t.Fatal("expected empty market")
 	}
 }
+
+func TestRemoteRetickerDropsLocalQuotesOnOpen(t *testing.T) {
+	t.Setenv("FINADOR_CACHE_DIR", t.TempDir())
+	path := filepath.Join(t.TempDir(), "local.fin")
+	f, err := Create(path, "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset := &domain.Asset{ID: "fund", Kind: domain.Security, Name: "Fund", Currency: domain.EUR, Ticker: "OLD"}
+	if err := f.Book.AddAsset(asset); err != nil {
+		t.Fatal(err)
+	}
+	f.Book.Market.Price(asset.ID).Quote = asset.QuoteKey()
+	f.Book.Market.Proxies = map[domain.AssetID]*domain.ProxyQuotes{asset.ID: {Symbol: "PROXY"}}
+	f.Book.Market.Dividends = map[domain.AssetID][]domain.DividendEvent{asset.ID: {{Amount: 2}}}
+	if err := f.SaveCache(); err != nil {
+		t.Fatal(err)
+	}
+	asset.Ticker = "NEW" // the synced ledger changes independently of this device's sidecar
+	if err := f.Save(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path, "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := reopened.Book.Market
+	if m.Prices[asset.ID] != nil || m.Proxies[asset.ID] != nil || m.Dividends[asset.ID] != nil {
+		t.Fatal("offline open reused data belonging to the former ticker")
+	}
+}

@@ -37,3 +37,17 @@ func newBookWithAsset(t *testing.T) *domain.Book {
 	}
 	return b
 }
+
+func TestTradeTailDistinguishesZeroFromMissingCost(t *testing.T) {
+	for _, raw := range []string{"0", "@0"} {
+		total, _, err := parseTradeTail([]string{raw}, decimal.NewFromInt(2))
+		if err != nil || !total.IsZero() {
+			t.Errorf("explicit %s: total=%v error=%v", raw, total, err)
+		}
+	}
+	for _, args := range [][]string{{"2026-03-02"}, {"20", "30"}, {"2026-03-01", "2026-03-02"}} {
+		if _, _, err := parseTradeTail(args, decimal.NewFromInt(2)); err == nil {
+			t.Errorf("accepted ambiguous or incomplete trade: %v", args)
+		}
+	}
+}

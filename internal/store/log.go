@@ -42,7 +42,7 @@ func writeLog(hdrLine []byte, entries []entry, headLine string) []byte {
 // readLog parses and fully authenticates a ledger file body. Returns the
 // header (with its exact on-disk line), the entries, and both subkeys.
 func readLog(path string, raw []byte, password string) (h header, hdrLine []byte, entries []entry, keyLog, keyCache [32]byte, err error) {
-	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	lines := logLines(raw)
 	if len(lines) < 2 {
 		return header{}, nil, nil, keyLog, keyCache, fmt.Errorf("%s is not a finador file", path)
 	}
@@ -52,23 +52,35 @@ func readLog(path string, raw []byte, password string) (h header, hdrLine []byte
 	}
 	keyLog, keyCache = deriveKeys(password, h)
 	hh := sha256.Sum256([]byte(lines[0]))
+	entries, err = authenticateEntries(path, lines, hh[:], keyLog)
+	return h, []byte(lines[0]), entries, keyLog, keyCache, err
+}
+
+func logLines(raw []byte) []string {
+	return strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+}
+
+// authenticateEntries verifies the chained records and trailer under an
+// already derived key. Both Open and reload authenticate the whole log.
+func authenticateEntries(path string, lines []string, headerHash []byte, keyLog [32]byte) ([]entry, error) {
 	g := gcmOf(keyLog)
 
+	var entries []entry
 	recordLines := lines[1 : len(lines)-1]
 	prev := make([]byte, tagSize)
 	for i, line := range recordLines {
-		rec, tag, e := openLine(g, hh[:], uint64(i+1), prev, line)
+		rec, tag, e := openLine(g, headerHash, uint64(i+1), prev, line)
 		if e != nil {
-			return header{}, nil, nil, keyLog, keyCache, fmt.Errorf("%s: %w", path, e)
+			return nil, fmt.Errorf("%s: %w", path, e)
 		}
 		entries = append(entries, entry{line: line, tag: tag, rec: rec})
 		prev = tag
 	}
-	hp, e := openHead(g, hh[:], len(entries), lines[len(lines)-1])
+	hp, e := openHead(g, headerHash, len(entries), lines[len(lines)-1])
 	if e != nil || hp.Count != len(entries) || !bytes.Equal(hp.Head, lastTagOrZero(entries)) {
-		return header{}, nil, nil, keyLog, keyCache, fmt.Errorf("%s: %w", path, domain.ErrBadPassword)
+		return nil, fmt.Errorf("%s: %w", path, domain.ErrBadPassword)
 	}
-	return h, []byte(lines[0]), entries, keyLog, keyCache, nil
+	return entries, nil
 }
 
 type idRef struct {

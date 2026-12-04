@@ -15,7 +15,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -23,23 +22,11 @@ import (
 	"time"
 
 	"finador/internal/domain"
+	"finador/internal/filelock"
 )
 
 // ErrConcurrent signals another process wrote the file since it was opened.
 var ErrConcurrent = errors.New("file modified by another process since it was opened - retry the command")
-
-type diskStamp struct {
-	size  int64
-	mtime int64 // ns
-}
-
-func stampOf(path string) (diskStamp, bool) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return diskStamp{}, false
-	}
-	return diskStamp{size: info.Size(), mtime: info.ModTime().UnixNano()}, true
-}
 
 // File is an open, decrypted portfolio file.
 type File struct {
@@ -53,14 +40,11 @@ type File struct {
 	keyCache [32]byte
 	entries  []entry
 	snap     snapshot
-	disk     diskStamp // (size, mtime) at Open; zero at Create
+	disk     [sha256.Size]byte // hash of the encrypted file last opened or written; zero at Create
 }
 
 // Create makes a new encrypted file holding an empty Book. It refuses to overwrite.
 func Create(path, password string) (*File, error) {
-	if _, err := os.Stat(path); err == nil {
-		return nil, fmt.Errorf("%s already exists", path)
-	}
 	h := defaultHeader()
 	hdrLine := h.encode()
 	hh := sha256.Sum256(hdrLine)
@@ -71,13 +55,16 @@ func Create(path, password string) (*File, error) {
 		keyLog: keyLog, keyCache: keyCache,
 		snap: snapshotOf(domain.NewBook()),
 	}
-	return f, f.Save()
+	if err := f.Save(); err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // Open reads and decrypts a file. A wrong password and a tampered file are
 // indistinguishable by construction: both yield domain.ErrBadPassword.
 func Open(path, password string) (*File, error) {
-	raw, stamp, err := readStamped(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("%s does not exist - run 'finador init' to create it", path)
@@ -100,28 +87,60 @@ func Open(path, password string) (*File, error) {
 		entries: entries, snap: snapshotOf(book),
 	}
 	f.loadCache()
-	f.disk = stamp
+	f.disk = sha256.Sum256(raw)
 	return f, nil
 }
 
-// readStamped reads a file and the (size, mtime) of the very bytes it read:
-// both come from one open descriptor, so a save landing meanwhile (an atomic
-// rename, a new inode) cannot lend its stamp to the older content.
-func readStamped(path string) ([]byte, diskStamp, error) {
-	fh, err := os.Open(path)
+// ReloadIfChanged refreshes this open File after a competing writer. The
+// on-disk header must still belong to the unlocked ledger. No password is kept.
+func (f *File) ReloadIfChanged() error {
+	raw, err := os.ReadFile(f.Path)
 	if err != nil {
-		return nil, diskStamp{}, err
+		return err
 	}
-	defer fh.Close()
-	info, err := fh.Stat()
+	digest := sha256.Sum256(raw)
+	if digest == f.disk {
+		return nil
+	}
+	lines := logLines(raw)
+	if len(lines) < 2 || lines[0] != string(f.hdrLine) {
+		return fmt.Errorf("%s: %w", f.Path, domain.ErrBadPassword)
+	}
+	entries, err := authenticateEntries(f.Path, lines, f.hdrHash, f.keyLog)
 	if err != nil {
-		return nil, diskStamp{}, err
+		return err
 	}
-	raw, err := io.ReadAll(fh)
+	book, err := replay(entries)
 	if err != nil {
-		return nil, diskStamp{}, err
+		return fmt.Errorf("%s: unreadable content: %w", f.Path, err)
 	}
-	return raw, diskStamp{size: info.Size(), mtime: info.ModTime().UnixNano()}, nil
+	restoreMarket(book, f.Book.Market)
+	f.Book = book
+	f.entries = entries
+	f.snap = snapshotOf(book)
+	f.disk = digest
+	return nil
+}
+
+// checkDisk verifies the exact bytes that this writer built on. Call it under
+// the ledger lock so another cooperating writer cannot change them before the
+// rename. A new file expects an absent path, an existing file expects its hash.
+func (f *File) checkDisk() error {
+	raw, err := os.ReadFile(f.Path)
+	exists := err == nil
+	if !exists && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if f.disk == ([sha256.Size]byte{}) {
+		if exists {
+			return fmt.Errorf("%s already exists", f.Path)
+		}
+		return nil
+	}
+	if !exists || sha256.Sum256(raw) != f.disk {
+		return fmt.Errorf("%s: %w", f.Path, ErrConcurrent)
+	}
+	return nil
 }
 
 // Save appends the records needed to materialize the current Book, re-emitting
@@ -129,16 +148,18 @@ func readStamped(path string) ([]byte, diskStamp, error) {
 // the previous version becomes .bak). Optimistic concurrency: ErrConcurrent if
 // another process wrote since Open.
 func (f *File) Save() error {
-	unlock, err := lockSidecar(f.Path + ".lock")
+	unlock, err := filelock.Lock(f.Path + ".lock")
 	if err != nil {
 		return err
 	}
 	defer unlock()
 
-	if f.disk != (diskStamp{}) {
-		if cur, ok := stampOf(f.Path); ok && cur != f.disk {
-			return fmt.Errorf("%s: %w", f.Path, ErrConcurrent)
-		}
+	if err := f.checkDisk(); err != nil {
+		return err
+	}
+	changes := diff(f.snap, f.Book)
+	if len(changes) == 0 && f.disk != ([sha256.Size]byte{}) {
+		return nil
 	}
 
 	g := gcmOf(f.keyLog)
@@ -146,7 +167,7 @@ func (f *File) Save() error {
 	prev := lastTagOrZero(entries)
 	seq := uint64(len(entries))
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	for _, r := range diff(f.snap, f.Book) {
+	for _, r := range changes {
 		seq++
 		r.Ts = now // stamp each NEW record at save time (part of the sealed plaintext)
 		line, tag := sealLine(g, f.hdrHash, seq, prev, r)
@@ -161,7 +182,7 @@ func (f *File) Save() error {
 	}
 	f.entries = entries
 	f.snap = snapshotOf(f.Book)
-	f.disk, _ = stampOf(f.Path)
+	f.disk = sha256.Sum256(out)
 	return nil
 }
 
@@ -171,11 +192,14 @@ func (f *File) Save() error {
 // would open a window with no file at path at all - a crash there would leave
 // only the .bak, which reads as a vanished ledger).
 func atomicWrite(path string, data []byte, backup bool) error {
-	tmp := path + ".tmp"
-	w, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// Quote-cache writers share a path without taking the ledger lock. Each
+	// writer must own its temporary inode until its rename has completed.
+	w, err := os.CreateTemp(filepath.Dir(path), ".finador-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmp := w.Name()
+	defer func() { _ = os.Remove(tmp) }()
 	if _, err := w.Write(data); err != nil {
 		w.Close()
 		return err
@@ -265,7 +289,7 @@ func (f *File) Revert() error {
 	if err != nil {
 		return fmt.Errorf("%s: unreadable content: %w", f.Path, err)
 	}
-	book.Market = f.Book.Market
+	restoreMarket(book, f.Book.Market)
 	f.Book = book
 	f.snap = snapshotOf(book)
 	return nil

@@ -104,6 +104,7 @@ ErrConcurrent (« relancez »). serve, après une écriture CLI, refusera ses pr
 sauvegardes jusqu'à redémarrage : préférable à l'écrasement silencieux.
 **Alternative si refusé :** verrou dur par processus, ou rechargement automatique
 du Book dans serve sur détection de changement.
+**Remplacé** par D60 (empreinte SHA-256, rechargement dans serve).
 
 ## D12 - Interface intégralement en anglais (v0.4)
 
@@ -925,7 +926,7 @@ position entière (1 100 déclarés devenaient 2 200). L'invariant « `Value()` 
 `Series()` coïncident point à point » tombait, et la valeur affichée par le
 graphique n'était pas celle de `value`.
 
-**Choix :** `walker.applyDay` applique d'abord tout ce qui bouge une position ou
+**Choix :** le moteur applique d'abord tout ce qui bouge une position ou
 un solde, puis les relevés du jour. Le relevé lit donc les mouvements de sa
 journée au lieu d'être écrasé par eux, exactement comme `Value()` le lit déjà.
 La règle est PAR JOUR : un relevé du 5 n'écrase jamais un dépôt du 10.
@@ -1537,3 +1538,64 @@ création d'un ledger à côté du vrai). Chemin et branche sont échappés.
 **Accepté :** une requête sans version peut changer de comportement quand
 GitHub retire une version ; Contents, métadonnées du dépôt et blobs se
 revérifient à ce moment-là. **Android** fait de même dans `GitHubBackend.kt`.
+
+## D58 - Un bien acheté dans le ledger vaut son coût jusqu'à sa première estimation
+
+*2026-12-05.*
+
+**Le symptôme :** un bien saisi par `asset buy` (100) puis estimé par
+`asset set` (150) dans une enveloppe `gains:20%` affichait 0 d'impôt latent :
+la base était la première estimation (150), et l'achat comptait en plus dans
+la base de l'enveloppe. Avant l'estimation, le bien valait 0 et la série lisait
+l'achat comme une perte de 100 %.
+
+**La règle retenue :** si un achat payé (montant positif) précède ou accompagne
+la première estimation, les achats et ventes jusqu'à cette date forment la base
+du bien, et le bien vaut ce coût tant qu'aucune estimation n'existe (avec une
+note « valued at acquisition cost »). Sans achat payé, la première estimation
+reste l'acquisition (D8). `Value()` (`propertyBasis`) et `Series()`
+(`paidOpening`) appliquent la même règle ; la base de l'enveloppe ne compte
+plus deux fois le même bien. Chaque estimation reste un flux externe pour le
+TWR.
+**Accepté :** un achat ou des travaux saisis APRÈS la première estimation ne
+modifient pas la base du bien (comme avant).
+
+## D59 - Import IBKR : références exactes, ISIN cohérent
+
+*2026-12-05.*
+
+**Le symptôme :** le symbole IBKR passait par la résolution interactive, dont
+le dernier palier accepte un préfixe unique : `V` (non déclaré) devenait `VT`
+et l'achat était booké sur le mauvais titre, sans erreur.
+
+**La règle retenue :** un import résout le symbole par `Book.AssetExact`
+(ID, ticker, ISIN, alias, nom, sans préfixe). L'ISIN de la ligne, ou celui de
+la section « Financial Instrument Information », doit concorder avec celui du
+livre ; deux ISIN pour un même symbole, ou un actif qui n'est pas un titre,
+arrêtent l'import. Les actifs créés par `--create-missing` et les lignes CSV
+ne sont publiés qu'une fois tout le relevé validé.
+**Accepté :** un symbole tapé à la main garde la résolution par préfixe ; seul
+ce qui vient d'une source externe est exact.
+
+## D60 - Concurrence par empreinte du contenu ; copie de travail par branche
+
+*2026-12-05.*
+
+**Le symptôme :** l'empreinte (taille, mtime) de D10 ne voit pas deux
+écritures de même taille dans la même granularité d'horloge ; `serve` refusait
+ses sauvegardes jusqu'au redémarrage après une écriture CLI ; un pull pouvait
+écraser une sauvegarde locale arrivée pendant le téléchargement ; deux branches
+du même fichier partageaient une seule copie de travail.
+
+**La règle retenue :** chaque `File` retient le SHA-256 des octets lus ou
+écrits ; sous le verrou (`internal/filelock`), Save, reseal et Create
+comparent les octets présents (un fichier absent ou remplacé est un conflit,
+une création exige l'absence). Une sauvegarde sans changement n'écrit rien.
+`serve` recharge le ledger authentifié (`ReloadIfChanged`, même clé, sans
+garder le mot de passe) après un conflit ou un push. La synchro prend un
+verrou d'état par opération et le verrou du ledger pour installer les octets
+tirés ; une copie changée entre-temps n'est jamais écrasée. Le chemin de la
+copie dépend de la branche ; une copie antérieure garde son chemin (et sa clé
+Keychain), liée une fois à sa branche par un fichier `.branch`. Les cotes du
+cache sont jetées à l'ouverture quand l'instrument d'un actif a changé ailleurs.
+**Remplace** le choix de D10 sur l'empreinte et le refus jusqu'au redémarrage.

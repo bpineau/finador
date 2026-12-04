@@ -2,11 +2,14 @@ package store
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"sort"
 	"time"
+
+	"finador/internal/filelock"
 )
 
 // Conflict is a true tie surfaced to the user: the same entity edited at the
@@ -243,15 +246,13 @@ func renderCandidates(trs []taggedRecord) []string {
 // writes atomically (tmp+fsync+rename, .bak). It mirrors Compact's sealing loop
 // and locking/stamp discipline, feeding pre-ordered records instead of diff().
 func (f *File) reseal(recs []record) error {
-	unlock, err := lockSidecar(f.Path + ".lock")
+	unlock, err := filelock.Lock(f.Path + ".lock")
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if f.disk != (diskStamp{}) {
-		if cur, ok := stampOf(f.Path); ok && cur != f.disk {
-			return fmt.Errorf("%s: %w", f.Path, ErrConcurrent)
-		}
+	if err := f.checkDisk(); err != nil {
+		return err
 	}
 
 	g := gcmOf(f.keyLog)
@@ -264,17 +265,18 @@ func (f *File) reseal(recs []record) error {
 	}
 	head := sealHead(g, f.hdrHash, len(entries), lastTagOrZero(entries))
 	out := writeLog(f.hdrLine, entries, head)
-	if err := atomicWrite(f.Path, out, true); err != nil {
-		return err
-	}
-
 	book, err := replay(entries)
 	if err != nil {
 		return fmt.Errorf("%s: merged content unreadable: %w", f.Path, err)
 	}
+	if err := atomicWrite(f.Path, out, true); err != nil {
+		return err
+	}
+
+	restoreMarket(book, f.Book.Market)
 	f.Book = book
 	f.entries = entries
 	f.snap = snapshotOf(book)
-	f.disk, _ = stampOf(f.Path)
+	f.disk = sha256.Sum256(out)
 	return nil
 }

@@ -128,8 +128,8 @@ func TestFailedImportLeavesNothingBehind(t *testing.T) {
 func TestFailedSaveIsNotPersistedLater(t *testing.T) {
 	srv, f := testServer(t)
 	before := len(f.Book.Transactions)
-	block := f.Path + ".tmp"
-	if err := os.Mkdir(block, 0o700); err != nil { // the save cannot write its temp file
+	parked := f.Path + ".held"
+	if err := os.Rename(f.Path, parked); err != nil { // the open writer must refuse a vanished ledger
 		t.Fatal(err)
 	}
 	code, _, _ := postForm(t, srv, "/tx", url.Values{"date": {"2026-03-01"}, "kind": {"deposit"},
@@ -137,7 +137,7 @@ func TestFailedSaveIsNotPersistedLater(t *testing.T) {
 	if code != http.StatusInternalServerError {
 		t.Fatalf("POST /tx with a failing save = %d, want 500", code)
 	}
-	if err := os.Remove(block); err != nil {
+	if err := os.Rename(parked, f.Path); err != nil {
 		t.Fatal(err)
 	}
 	if code, _, _ := postForm(t, srv, "/accounts", url.Values{"name": {"CTO Meridia"}, "currency": {"EUR"}}); code != http.StatusSeeOther {

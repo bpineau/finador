@@ -259,3 +259,23 @@ func TestCSVUnitPriceNeedsQuantity(t *testing.T) {
 		}
 	}
 }
+
+func TestCSVValidatesSecurityStatementsAgainstTheWholeImport(t *testing.T) {
+	const header = "date,kind,account,asset,quantity,amount\n"
+	const statement = "2026-01-02,statement,Envelope,Fict,,60\n"
+	const buy = "2026-01-02,buy,Envelope,Fict,2,40\n"
+	b := domain.NewBook()
+	addAccount(t, b, "Envelope", domain.EUR)
+	if _, _, err := ImportCSV(b, strings.NewReader(header+statement)); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Fatalf("unheld security statement: error=%v", err)
+	}
+	if len(b.Assets) != 0 || len(b.Transactions) != 0 {
+		t.Fatal("rejected import changed the book")
+	}
+	for i := 0; i < 2; i++ {
+		added, skipped, err := ImportCSV(b, strings.NewReader(header+statement+buy))
+		if err != nil || added != (1-i)*2 || skipped != i*2 {
+			t.Fatalf("pass %d: added %d skipped %d error %v", i, added, skipped, err)
+		}
+	}
+}

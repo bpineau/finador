@@ -76,12 +76,10 @@ func writeScript(w io.Writer, b *domain.Book) error {
 
 	writeConfig(&s, b)
 
-	// Replay order, not merely date order: each emitted command mints a fresh
-	// id, and those ids come out in emission order (domain.NewID is monotonic
-	// within a process). Emitting the ledger the way the engine reads it -
-	// (date, id) - is what makes the rebuilt copy replay identically,
-	// same-day round trips included.
-	for _, t := range portfolio.Sorted(b) {
+	// Trades retain their ID order for the average cost. Closing statements
+	// run after those trades, so the rebuilt book already holds the shares
+	// whose end-of-day value the statement declares.
+	for _, t := range portfolio.ClosingOrder(b) {
 		if err := writeTx(&s, b, t); err != nil {
 			return err
 		}

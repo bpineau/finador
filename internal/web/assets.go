@@ -265,7 +265,7 @@ func (s *Server) assetEditSubmit(w http.ResponseWriter, r *http.Request) {
 		s.renderAssetEdit(w, http.StatusBadRequest, asset, err.Error())
 		return
 	}
-	if err := s.file.Save(); err != nil {
+	if err := s.save(); err != nil {
 		*asset = prev
 		s.renderAssetEdit(w, http.StatusInternalServerError, asset, "could not save: "+err.Error())
 		return

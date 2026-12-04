@@ -110,7 +110,7 @@ func TestPropertyStatementIsNotCash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := &valuer{b: b, fx: fxStub{}, at: mustDate("2026-12-31"), ccy: domain.EUR}
+	v := newValuer(b, fxStub{}, mustDate("2026-12-31"), domain.EUR)
 	cash, err := v.cashValue(cto)
 	if err != nil {
 		t.Fatal(err)

@@ -216,15 +216,18 @@ finador asset fee  CW8.PA 1.50  --account "CTO"    # any trading cost - this one
 
 ### Buy a real-estate property
 
-A property is valued by dated `asset set` statements: the **first** is the acquisition
-(a contribution), **later** ones are performance - it's all in the comments.
+A property is valued by dated `asset set` statements. The first estimate sets
+the acquisition basis unless the ledger already records a paid purchase on or
+before that date. In that case the property is carried at cost until its first
+estimate, and the recorded cost supplies the basis. Later estimates update the gain used for latent tax.
+The performance series treats each change in declared value as an external flow.
 
 ```sh
 finador account add "Patrimoine immo" --tax gains:36.2%   # --tax = your regime (private gain 19% + 17.2% social; vs pro/BIC)
 finador asset add "Appart Lyon" --kind property --group realestate
 
 finador asset set "Appart Lyon" 250000 --account "Patrimoine immo" --at 2022-06-01  # acquisition basis = price + works + notaire fees
-finador asset set "Appart Lyon" 270000 --at 2024-01-01                              # revaluation → the gap is performance (no --account needed now)
+finador asset set "Appart Lyon" 270000 --at 2024-01-01                              # revaluation increases the latent gain (the account is inferred)
 ```
 
 A buy-renovate-resell (*marchand de biens*-style flip) records **identically** - only the
@@ -792,6 +795,8 @@ local copy may be before a read pulls (default `1h`). `finador --db <path>` or `
 local mode for a single invocation, whatever the config says.
 
 **Behaviour & errors**
+- Each remote branch has its own working copy and pending edits. An existing
+  checkout from an older version keeps its path on the previously configured branch.
 - **Reads** use the local working copy, pulling from GitHub only when it's older than
   `readPullAfter`. **Writes** always pull first, then push - **one commit per save**.
 - **Offline:** reads use the local copy; a write succeeds locally, is marked pending, and is
@@ -842,6 +847,8 @@ date,kind,account,asset,quantity,price,amount,currency,group,note
   import. Unknown assets are created on the fly (as securities with the
   reference as ticker).
 - A `buy` or `sell` names its `asset` and a `quantity`; a `dividend` its `asset`.
+- A security valuation statement needs a positive closing quantity on its date.
+  A buy elsewhere in the same CSV counts even if its row follows the statement.
 - **Idempotent**: every row is fingerprinted; re-importing the same file adds
   nothing. Two genuinely identical same-day rows must differ by their `note`.
   Rows you later edit with `tx edit` keep their fingerprint and stay skipped.
@@ -878,7 +885,8 @@ finador import --format ibkr --account "CTO Meridia" ActivityStatement.csv
   a position's cost basis - and so its taxable gain - right.
 - Withholding tax becomes a `fee` on the taxed security, next to the gross
   dividend.
-- Securities are matched by **ISIN first, then ticker**. Symbols your book
+- Securities are matched by **ISIN first**, then by an exact book reference
+  for the broker symbol (including an alias). A conflicting ISIN stops the import. Symbols your book
   does not declare abort the import, listed by name, so you can
   `finador asset add` them with the right currency and group;
   `--create-missing` declares them for you instead (name, ticker, ISIN and

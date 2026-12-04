@@ -320,3 +320,44 @@ func TestValueWhatIfNoteDeduped(t *testing.T) {
 		t.Fatalf("what-if note appeared %d times, want 1:\n%v", n, v.Stale)
 	}
 }
+
+func TestPropertyPurchaseAndFirstEstimateCountOnce(t *testing.T) {
+	b := domain.NewBook()
+	acc := addAccount(t, b, "Envelope", domain.EUR)
+	acc.Tax, _ = domain.ParseTaxRule("gains:20%")
+	asset := &domain.Asset{ID: "property", Kind: domain.Property, Name: "House", Currency: domain.EUR}
+	if err := b.AddAsset(asset); err != nil {
+		t.Fatal(err)
+	}
+	first := mustDate("2026-03-02")
+	last := first.AddDays(1)
+	b.Add(domain.Transaction{Date: first, Account: acc.ID, Asset: asset.ID, Kind: domain.Statement, Amount: eur("100")})
+	b.Add(domain.Transaction{Date: first.AddDays(-1), Account: acc.ID, Asset: asset.ID, Kind: domain.Buy, Quantity: dec("1"), Amount: eur("90")})
+	b.Add(domain.Transaction{Date: last, Account: acc.ID, Asset: asset.ID, Kind: domain.Statement, Amount: eur("150")})
+	for _, scope := range []Scope{AccountScope(acc), AssetScope(asset)} {
+		before, err := Value(b, scope, first.AddDays(-1), domain.EUR, fxStub{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		approx(t, "property at paid cost before first estimate", before.Gross, 90)
+		v, err := Value(b, scope, last, domain.EUR, fxStub{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		approx(t, "tax from paid cost", v.Tax, 12)
+		res, err := Series(b, scope, first.AddDays(-2), last, domain.EUR, fxStub{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		approx(t, "series net", res.Points[len(res.Points)-1].Net, 138)
+		approx(t, "series value on purchase", res.Points[1].Gross, 90)
+		if len(res.Flows) != 3 || res.Flows[0].Date != first.AddDays(-1) || res.Flows[0].Amount != 90 {
+			t.Errorf("missing purchase contribution: %v", res.Flows)
+		}
+		totalFlow := 0.0
+		for _, f := range res.Flows {
+			totalFlow += f.Amount
+		}
+		approx(t, "capital introduced by the property declarations", totalFlow, 150)
+	}
+}

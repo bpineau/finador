@@ -121,7 +121,7 @@ func (s *Server) accountEditSubmit(w http.ResponseWriter, r *http.Request) {
 		s.renderAccountEdit(w, http.StatusBadRequest, acc, err.Error())
 		return
 	}
-	if err := s.file.Save(); err != nil {
+	if err := s.save(); err != nil {
 		*acc = prev
 		s.renderAccountEdit(w, http.StatusInternalServerError, acc, "could not save: "+err.Error())
 		return

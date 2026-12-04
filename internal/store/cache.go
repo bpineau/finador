@@ -84,6 +84,15 @@ func (f *File) loadCache() {
 	defer zr.Close()
 	var md domain.MarketData
 	if json.NewDecoder(zr).Decode(&md) == nil {
-		f.Book.Market = md
+		restoreMarket(f.Book, md)
 	}
+}
+
+// restoreMarket attaches a local market cache to a newly replayed book.
+// A merge or a pull can change an instrument while preserving its asset ID.
+func restoreMarket(book *domain.Book, md domain.MarketData) {
+	for _, a := range book.Assets {
+		md.DropMismatchedQuotes(a)
+	}
+	book.Market = md
 }

@@ -70,7 +70,7 @@ func TestIntradayForStale(t *testing.T) {
 	// prime the cache with an expired entry (yesterday)
 	yesterday := domain.DateOf(time.Now().AddDate(0, 0, -1))
 	srv.intradayMu.Lock()
-	srv.intraday[asset.ID] = intradayEntry{day: yesterday, at: time.Now().Add(-10 * time.Minute), pts: twoPoints()}
+	srv.intraday[asset.ID] = intradayEntry{key: asset.QuoteKey(), day: yesterday, at: time.Now().Add(-10 * time.Minute), pts: twoPoints()}
 	srv.intradayMu.Unlock()
 
 	// stale (wrong day) → should fetch
@@ -102,7 +102,7 @@ func TestIntradayForOffline(t *testing.T) {
 	// offline with today's cache → return it without network call
 	today := domain.Today()
 	srv.intradayMu.Lock()
-	srv.intraday[asset.ID] = intradayEntry{day: today, at: time.Now().Add(-5 * time.Minute), pts: twoPoints()}
+	srv.intraday[asset.ID] = intradayEntry{key: asset.QuoteKey(), day: today, at: time.Now().Add(-5 * time.Minute), pts: twoPoints()}
 	srv.intradayMu.Unlock()
 
 	if pts, ok := srv.intradayFor(context.Background(), asset); !ok || len(pts) != 2 {
@@ -159,5 +159,25 @@ func TestAssetPageIntraday(t *testing.T) {
 	}
 	if !strings.Contains(body2, "intraday unavailable") && !strings.Contains(body2, "not enough price history") {
 		t.Errorf("fallback message missing:\n%s", excerpt(body2))
+	}
+}
+
+func TestRetickerInvalidatesWebQuotes(t *testing.T) {
+	srv, _ := testServer(t)
+	asset, _ := srv.file.Book.Asset("cw8")
+	src := &intradaySrc{data: market.IntradayData{Currency: domain.EUR, Points: twoPoints()}}
+	srv.source, srv.offline = src, false
+	if _, ok := srv.intradayFor(t.Context(), asset); !ok {
+		t.Fatal("expected an intraday quote")
+	}
+	srv.mergeSpot(map[domain.AssetID]market.Quote{asset.ID: {Price: 678, Currency: domain.EUR, Time: time.Now()}})
+	asset.Ticker = "OTHER"
+	srv.file.Book.Market.Forget(asset.ID)
+	srv.offline = true
+	if _, ok := srv.intradayFor(t.Context(), asset); ok {
+		t.Error("served previous instrument's intraday chart offline")
+	}
+	if note := srv.quoteNote(asset); note != "" {
+		t.Errorf("served previous instrument's quote caption: %s", note)
 	}
 }

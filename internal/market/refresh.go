@@ -43,9 +43,7 @@ func Refresh(ctx context.Context, b *domain.Book, src Source, force bool) Summar
 		// was edited, maybe on another device) holds numbers that are not this
 		// asset's, possibly in another currency: drop them and fetch afresh.
 		key := asset.QuoteKey()
-		if old := b.Market.Prices[asset.ID]; old != nil && old.Quote != "" && old.Quote != key {
-			delete(b.Market.Prices, asset.ID)
-			delete(b.Market.Dividends, asset.ID)
+		if b.Market.DropMismatchedQuotes(asset) {
 			sum.Warnings = append(sum.Warnings, fmt.Sprintf(
 				"%s: ticker, ISIN or currency changed - cached quotes dropped, history fetched again", asset.Ticker))
 		}
@@ -331,6 +329,7 @@ func spotRefresh(ctx context.Context, b *domain.Book, src Source, extended bool)
 		if asset.Kind != domain.Security || asset.Ticker == "" {
 			continue
 		}
+		b.Market.DropMismatchedQuotes(asset)
 		if b.Market.Proxies[asset.ID] != nil {
 			continue // estimated from its proxy's quotes, spotted below
 		}
@@ -358,7 +357,9 @@ func spotRefresh(ctx context.Context, b *domain.Book, src Source, extended bool)
 					return
 				}
 				sum.stale(ticker, q)
-				b.Market.Price(id).Merge([]domain.PricePoint{{Date: domain.DateOf(q.Time), Close: q.Price}})
+				series := b.Market.Price(id)
+				series.Quote = asset.QuoteKey()
+				series.Merge([]domain.PricePoint{{Date: domain.DateOf(q.Time), Close: q.Price}})
 				sum.Quotes[id] = q
 			},
 		})

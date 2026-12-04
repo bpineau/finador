@@ -133,6 +133,7 @@ cmd/finador → cli ─┬→ store ──→ domain
                    ├→  chart → perf, pofo/chart
                    ├→  remote                      (GitHub sync, never decrypts)
                    ├→  keyring                     (passwords: env → Keychain → prompt)
+                   ├→  filelock                    (advisory flock shared by store and remote)
                    └→  paths                       (XDG dirs + one-time migration)
 ```
 
@@ -160,8 +161,9 @@ cmd/finador → cli ─┬→ store ──→ domain
 
 - **The ledger is the only source of truth.** Never persist derived state;
   never mutate state except through a new/edited ledger record.
-- **Transaction Quantity and Amount are always positive**; `Kind` carries the
-  direction (Buy/Sell, Deposit/Withdraw).
+- **Quantities and amounts are nonnegative.** A trade requires positive
+  quantity. An explicit zero amount records a zero-cost acquisition.
+  `Kind` carries the direction (Buy/Sell, Deposit/Withdraw).
 - **decimal in the ledger, float64 in analytics.** Ledger amounts/quantities
   are `shopspring/decimal`; quotes, valuations and performance are float64.
 - **A buy is never a gain - nor a loss.** External flows are neutralized in
@@ -170,7 +172,9 @@ cmd/finador → cli ─┬→ store ──→ domain
   The first `Statement` of an (account, asset) pair or of an account's cash is
   an *acquisition* (an external flow), not performance (decision D8) - except
   when the position was already bought in the ledger: its buys carried the
-  flows, so statements are NAV observations, scaled per share (D27).
+  flows. Security statements are NAV observations scaled per share (D27).
+  A property stays at its recorded cost until its first estimate (D58). Each later
+  declaration adjusts its whole value and only the difference enters flows.
 - **Cash is declarative** (D29): an account's balance is what pure-cash
   Statement/Deposit/Withdraw records say, and nothing else. Buys, sells,
   dividends and fees never move it; every trade is an external flow, on every
@@ -178,7 +182,8 @@ cmd/finador → cli ─┬→ store ──→ domain
   exactly the fee. Value inclusion and flow emission share one predicate,
   `Scope.hasAsset` - never re-split them.
 - **Reference resolution stays unambiguous**: ID → ticker → ISIN → alias →
-  name, case-insensitive, then unique prefix across all of them.
+  name, case-insensitive, then unique prefix across all of them for interactive
+  references. IBKR symbols use exact matches and must agree with the reported ISIN (D59).
   `CheckAccountRefs`/`CheckAssetRefs` reject collisions at write time; they
   skip *self by pointer identity*, so edits must mutate entities in place.
 - **Wrong password and tampered file are indistinguishable** - both must yield

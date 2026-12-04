@@ -119,6 +119,17 @@ func (m *MarketData) Forget(id AssetID) {
 	delete(m.Proxies, id)
 }
 
+// DropMismatchedQuotes discards data attached to a previous instrument using
+// this asset ID. A synced ledger and the local quote cache change independently.
+func (m *MarketData) DropMismatchedQuotes(a *Asset) bool {
+	s := m.Prices[a.ID]
+	if s == nil || s.Quote == "" || s.Quote == a.QuoteKey() {
+		return false
+	}
+	m.Forget(a.ID)
+	return true
+}
+
 // Price returns the price series of an asset, creating it lazily: a WRITE,
 // for the refresh path. A reader indexes Prices directly (a nil series reads
 // as empty), or two concurrent readers race on the map.

@@ -31,7 +31,7 @@ func Breakdown(b *domain.Book, at domain.Date, ccy domain.Currency, fx FX) ([]Po
 func ScopedBreakdown(b *domain.Book, scope Scope, at domain.Date, ccy domain.Currency, fx FX) ([]PositionLine, error) {
 	v := newValuer(b, fx, at, ccy)
 	var out []PositionLine
-	for _, h := range Holdings(b, at) {
+	for _, h := range holdings(b, v.ordered, at) {
 		if h.Asset.Kind == domain.Property || !scope.hasAsset(h.Account, h.Asset) {
 			continue // a property is statement-valued below
 		}
@@ -46,8 +46,8 @@ func ScopedBreakdown(b *domain.Book, scope Scope, at domain.Date, ccy domain.Cur
 		out = append(out, PositionLine{Account: h.Account, Asset: h.Asset, Gross: gross, Net: gross - tax,
 			Note: v.estimateNote(h.Asset.ID)})
 	}
-	for _, p := range statementPairs(b, at) {
-		if p.asset.Kind != domain.Property || !scope.hasAsset(p.account, p.asset) {
+	for _, p := range v.propertyPairs() {
+		if !scope.hasAsset(p.account, p.asset) {
 			continue
 		}
 		gross, err := v.statementValue(p.account.ID, p.asset)

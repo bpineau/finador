@@ -84,8 +84,18 @@ func tradeCmd(a *app, use string, kind domain.TxKind, short string, create bool)
 // parseTradeTail reads the optional price and date arguments, in any order:
 // "@550" is a unit price (total = |qty| × 550), "5500" a total, "2026-06-01" the date.
 func parseTradeTail(rest []string, qty decimal.Decimal) (total decimal.Decimal, date domain.Date, err error) {
-	date = domain.Today()
+	var hasPrice bool
 	for _, arg := range rest {
+		if d, derr := domain.ParseDate(arg); derr == nil {
+			if !date.IsZero() {
+				return total, date, errors.New("give only one trade date")
+			}
+			date = d
+			continue
+		}
+		if hasPrice {
+			return total, date, errors.New("give only one trade price or total")
+		}
 		if unit, ok := strings.CutPrefix(arg, "@"); ok {
 			p, perr := decimal.NewFromString(unit)
 			if perr != nil {
@@ -95,16 +105,18 @@ func parseTradeTail(rest []string, qty decimal.Decimal) (total decimal.Decimal, 
 				return total, date, fmt.Errorf("invalid price %q: a price is never negative (a negative quantity makes a sell)", arg)
 			}
 			total = p.Mul(qty.Abs())
-		} else if d, derr := domain.ParseDate(arg); derr == nil {
-			date = d
 		} else if t, terr := decimal.NewFromString(arg); terr == nil {
 			total = t.Abs()
 		} else {
 			return total, date, fmt.Errorf("unexpected argument %q (expected @price, total or date)", arg)
 		}
+		hasPrice = true
 	}
-	if total.IsZero() {
+	if !hasPrice {
 		return total, date, errors.New("missing price: @unit-price or total amount")
+	}
+	if date.IsZero() {
+		date = domain.Today()
 	}
 	return total, date, nil
 }

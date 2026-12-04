@@ -579,14 +579,17 @@ On save it:
    sealed lines continuing the hash chain (each new record's `seq` continues from
    the existing count; its `prevTag` is the running last tag).
 3. Each **new** record is stamped with the current UTC time in `ts` at save time.
-4. Re-seals the head/trailer for the new total count.
+4. Re-seals the head/trailer for the new total count. The Go writer skips
+   the write when an existing ledger has no changes, preserving its trailer
+   and the preceding backup.
 
 This is what makes the on-disk file an append-only journal: unchanged lines are
 identical across saves, so syncing (e.g. git) sees a minimal diff.
 
 ### 6.2 Atomic write
 
-The file is written atomically: write to `<path>.tmp`, `fsync`, `close`, keep the
+The writer creates a private temporary file in the same directory, writes and
+syncs it, then closes it. It keeps the
 existing file as `<path>.bak` (a hard link, so `path` never goes missing; a rename
 where links are unsupported), then `rename(tmp, path)` and `fsync` the directory.
 The `.bak` is the previous full version.
@@ -595,9 +598,10 @@ The `.bak` is the previous full version.
 
 - A short **advisory file lock** (`flock(LOCK_EX)` on `<path>.lock`) serializes the
   critical section of a save across processes (no-op on platforms without flock).
-- **Optimistic concurrency**: a reader records the file's `(size, mtime)` at open;
-  on save, if the current `(size, mtime)` differs, the save is refused with a
-  "modified by another process - retry" error rather than overwriting.
+- **Optimistic concurrency** in the Go writer uses a SHA-256 digest of the
+  exact ledger bytes read at open. Under the lock each save or reseal
+  checks that the current bytes match. A deleted or replaced file raises a
+  conflict. A new ledger requires an absent destination under the same lock.
 
 ### 6.4 Compaction
 
@@ -692,8 +696,8 @@ file:
 `quote` (optional) names the instrument a price series was fetched for:
 `ticker|isin|currency` of the asset at fetch time. When the asset's current
 key differs (its ticker, ISIN or currency was edited, on any device), the
-series and the asset's dividends belong to another instrument: a reader drops
-them and fetches again. A series without it predates the field and adopts
+price series, dividends and proxy quotes belong to another instrument. Readers
+discard them on open, including offline, and refresh fetches the new instrument. A series without it predates the field and adopts
 the current key at its next fetch.
 
 `proxies` holds, for a fund priced once a day and published with a lag, the

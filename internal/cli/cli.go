@@ -528,10 +528,7 @@ func (a *app) mutateFile(fn func(*store.File) error) error {
 // CLI. Returns nil in local mode (the server then just saves). The password is
 // resolved once here, from the cache primed by open(), never per request.
 //
-// Push reports whether AfterWrite's conflict reconciliation rewrote the working
-// copy (detected by a stamp change): if so the server reloads its File via
-// Reload, picking up records merged in from a concurrent writer (e.g. Android).
-// Commit messages carry no entity names - they land in the remote's history.
+// Commit messages carry no entity names: they land in the remote's history.
 func (a *app) webSync() (*web.Sync, error) {
 	s, isRemote, err := a.dataSource()
 	if err != nil {
@@ -545,32 +542,13 @@ func (a *app) webSync() (*web.Sync, error) {
 		return nil, err
 	}
 	merge := a.remoteMerge(staticPW(pw))
-	copyPath := s.WorkingCopy()
 	return &web.Sync{
-		Push: func(ctx context.Context, msg string) (bool, error) {
-			before := statStamp(copyPath)
-			warnings, perr := s.AfterWrite(ctx, "finador "+msg, merge)
+		Push: func(ctx context.Context, msg string) error {
+			warnings, err := s.AfterWrite(ctx, "finador "+msg, merge)
 			printWarnings(warnings)
-			if perr != nil {
-				return false, perr
-			}
-			return statStamp(copyPath) != before, nil // changed => a merge rewrote it
-		},
-		Reload: func() (*store.File, error) {
-			return store.Open(copyPath, pw)
+			return err
 		},
 	}, nil
-}
-
-// statStamp returns a (size, mtime) fingerprint of a file, or the zero value if
-// it cannot be stat'd. Used to tell whether a push reconciliation rewrote the
-// working copy under us.
-func statStamp(path string) [2]int64 {
-	info, err := os.Stat(path)
-	if err != nil {
-		return [2]int64{}
-	}
-	return [2]int64{info.Size(), info.ModTime().UnixNano()}
 }
 
 // printWarnings emits sync warnings to stderr.

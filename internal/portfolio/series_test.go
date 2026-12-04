@@ -79,7 +79,7 @@ func TestSeriesExternalFlowsAllScope(t *testing.T) {
 // those 10000 exactly where they are.
 func TestTradesNeverMoveDeclaredCash(t *testing.T) {
 	b := valuationBook(t)
-	v := &valuer{b: b, fx: fxStub{}, at: mustDate("2026-06-05"), ccy: domain.EUR}
+	v := newValuer(b, fxStub{}, mustDate("2026-06-05"), domain.EUR)
 	pea, err := b.Account("pea")
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +219,7 @@ func TestDividendLeavesPocketNetOfWithholding(t *testing.T) {
 	// 15 shares held on the ex-date × 2 × (1 − 0.15), leaving the pocket
 	approx(t, "flux du dividende", div, -25.5)
 
-	v := &valuer{b: b, fx: fxStub{}, at: mustDate("2026-06-05"), ccy: domain.EUR}
+	v := newValuer(b, fxStub{}, mustDate("2026-06-05"), domain.EUR)
 	pea, err := b.Account("pea")
 	if err != nil {
 		t.Fatal(err)

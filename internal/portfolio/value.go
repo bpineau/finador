@@ -115,7 +115,7 @@ func Value(b *domain.Book, scope Scope, at domain.Date, ccy domain.Currency, fx 
 	}
 
 	// 1. security positions
-	for _, h := range Holdings(b, at) {
+	for _, h := range holdings(b, v.ordered, at) {
 		if h.Asset.Kind == domain.Property || !scope.hasAsset(h.Account, h.Asset) {
 			continue // properties are statement-valued (section 2)
 		}
@@ -132,8 +132,8 @@ func Value(b *domain.Book, scope Scope, at domain.Date, ccy domain.Currency, fx 
 	}
 
 	// 2. properties, statement-valued
-	for _, p := range statementPairs(b, at) {
-		if p.asset.Kind != domain.Property || !scope.hasAsset(p.account, p.asset) {
+	for _, p := range v.propertyPairs() {
+		if !scope.hasAsset(p.account, p.asset) {
 			continue
 		}
 		gross, err := v.statementValue(p.account.ID, p.asset)
@@ -227,6 +227,7 @@ func dedupe(notes []string) []string {
 
 type valuer struct {
 	b         *domain.Book
+	ordered   []*domain.Transaction
 	fx        FX
 	at        domain.Date
 	ccy       domain.Currency
@@ -240,7 +241,7 @@ type valuer struct {
 }
 
 func newValuer(b *domain.Book, fx FX, at domain.Date, ccy domain.Currency) *valuer {
-	v := &valuer{b: b, fx: fx, at: at, ccy: ccy}
+	v := &valuer{b: b, ordered: Sorted(b), fx: fx, at: at, ccy: ccy}
 	v.prices, v.estimates = Prices(b, fx)
 	return v
 }
@@ -355,14 +356,18 @@ func (v *valuer) statementValue(acc domain.AccountID, asset *domain.Asset) (floa
 	}
 	tx, ok := v.lastStatement(acc, asset.ID)
 	if !ok {
-		return 0, nil
+		basis, bought, err := v.propertyBasis(acc, asset.ID)
+		if bought && err == nil {
+			v.stale = append(v.stale, asset.Name+": valued at acquisition cost until its first estimate")
+		}
+		return basis, err
 	}
 	return v.convNamed(toF(tx.Amount.Amount), tx.Amount.Currency, v.ccy, v.at, describeTx(v.b, tx))
 }
 
 func (v *valuer) lastStatement(acc domain.AccountID, asset domain.AssetID) (*domain.Transaction, bool) {
 	var last *domain.Transaction
-	for _, t := range Sorted(v.b) {
+	for _, t := range v.ordered {
 		if v.at.Before(t.Date) || t.Kind != domain.Statement || t.Account != acc || t.Asset != asset {
 			continue
 		}
@@ -372,7 +377,7 @@ func (v *valuer) lastStatement(acc domain.AccountID, asset domain.AssetID) (*dom
 }
 
 func (v *valuer) firstStatement(acc domain.AccountID, asset domain.AssetID) (*domain.Transaction, bool) {
-	for _, t := range Sorted(v.b) {
+	for _, t := range v.ordered {
 		if v.at.Before(t.Date) {
 			break
 		}
@@ -402,7 +407,7 @@ func (v *valuer) positionTax(acc *domain.Account, asset *domain.Asset, gross flo
 // positionBasis replays the pair's trades as average cost, in display currency.
 func (v *valuer) positionBasis(acc domain.AccountID, asset domain.AssetID) (float64, error) {
 	var qty, basis float64
-	for _, t := range Sorted(v.b) {
+	for _, t := range v.ordered {
 		if v.at.Before(t.Date) || t.Account != acc || t.Asset != asset {
 			continue
 		}
@@ -426,17 +431,50 @@ func (v *valuer) positionBasis(acc domain.AccountID, asset domain.AssetID) (floa
 	return basis, nil
 }
 
-// propertyTax: gains are measured from the FIRST known estimate.
+// propertyBasis uses the paid acquisition when it is recorded by the first
+// estimate. Otherwise the first estimate is the property's opening basis.
+// booked reports whether the envelope's trade flows already include it.
+func (v *valuer) propertyBasis(acc domain.AccountID, asset domain.AssetID) (basis float64, booked bool, err error) {
+	cutoff := v.at
+	first, hasStatement := v.firstStatement(acc, asset)
+	if hasStatement {
+		cutoff = first.Date
+	}
+	for _, t := range v.ordered {
+		if cutoff.Before(t.Date) {
+			break
+		}
+		if t.Account != acc || t.Asset != asset || (t.Kind != domain.Buy && t.Kind != domain.Sell) {
+			continue
+		}
+		amount, err := v.convTx(t, v.ccy)
+		if err != nil {
+			return 0, false, err
+		}
+		if t.Kind == domain.Buy {
+			booked = booked || t.Amount.Amount.IsPositive()
+			basis += amount
+		} else {
+			basis -= amount
+		}
+	}
+	if booked {
+		return max(0, basis), true, nil
+	}
+	if !hasStatement {
+		return 0, false, nil
+	}
+	basis, err = v.convTx(first, v.ccy)
+	return basis, false, err
+}
+
+// propertyTax applies the account rule to the declared property value.
 func (v *valuer) propertyTax(acc *domain.Account, asset *domain.Asset, gross float64) (float64, error) {
 	switch acc.Tax.Mode {
 	case domain.TaxOnValue:
 		return gross * rate(acc.Tax), nil
 	case domain.TaxOnGains:
-		first, ok := v.firstStatement(acc.ID, asset.ID)
-		if !ok {
-			return 0, nil
-		}
-		basis, err := v.convTx(first, v.ccy)
+		basis, _, err := v.propertyBasis(acc.ID, asset.ID)
 		if err != nil {
 			return 0, err
 		}
@@ -463,7 +501,7 @@ func (v *valuer) accountTax(acc *domain.Account, gross float64) (float64, error)
 
 func (v *valuer) accountBasis(acc *domain.Account) (float64, error) {
 	basis := 0.0
-	for _, t := range Sorted(v.b) {
+	for _, t := range v.ordered {
 		if v.at.Before(t.Date) || t.Account != acc.ID {
 			continue
 		}
@@ -489,47 +527,38 @@ func (v *valuer) accountBasis(acc *domain.Account) (float64, error) {
 		return 0, err
 	}
 	basis += cash
-	// Statement-valued properties enter the basis through their first known
-	// estimate - otherwise a real-estate envelope would be taxed on the total
-	// value rather than the gain. Documented approximation: if the property
-	// was also bought in the ledger AND has an initial statement, the basis
-	// counts both (an unusual case, to be fixed by hand if encountered).
-	for _, p := range statementPairs(v.b, v.at) {
-		if p.account.ID != acc.ID || p.asset.Kind != domain.Property {
+	// Only a property adopted through its estimate still needs a basis here.
+	// An explicit acquisition was included among the trades above.
+	for _, p := range v.propertyPairs() {
+		if p.account.ID != acc.ID {
 			continue
 		}
-		first, ok := v.firstStatement(acc.ID, p.asset.ID)
-		if !ok {
-			continue
-		}
-		amt, err := v.convTx(first, v.ccy)
+		opening, booked, err := v.propertyBasis(acc.ID, p.asset.ID)
 		if err != nil {
 			return 0, err
 		}
-		basis += amt
+		if !booked {
+			basis += opening
+		}
 	}
 	// Negative basis (withdrawals > contributions): clamped to 0 - a v1
 	// approximation; real taxation handles over-withdrawals proportionally.
 	return max(0, basis), nil
 }
 
-// cashValue: anchor on the last cash statement ≤ at, then post-anchor flows
-// converted to the account currency at their date, plus auto-dividends; the
-// final balance converts to the display currency at `at`.
+// cashValue starts with the latest closing cash statement and applies only
+// later flows. Superseded balances need no historical exchange rate.
 func (v *valuer) cashValue(acc *domain.Account) (float64, error) {
 	var balance float64
 	var anchor domain.Date
-	for _, t := range Sorted(v.b) {
-		if v.at.Before(t.Date) || t.Account != acc.ID || t.Asset != "" || t.Kind != domain.Statement {
-			continue
-		}
-		amt, err := v.convTx(t, acc.Currency)
+	if last, ok := v.lastStatement(acc.ID, ""); ok {
+		amount, err := v.convTx(last, acc.Currency)
 		if err != nil {
 			return 0, err
 		}
-		balance, anchor = amt, t.Date
+		balance, anchor = amount, last.Date
 	}
-	for _, t := range Sorted(v.b) {
+	for _, t := range v.ordered {
 		if v.at.Before(t.Date) || t.Account != acc.ID {
 			continue
 		}
@@ -550,6 +579,9 @@ func (v *valuer) cashValue(acc *domain.Account) (float64, error) {
 			return 0, err
 		}
 		balance += sign * amt
+	}
+	if balance == 0 {
+		return 0, nil
 	}
 	return v.convNamed(balance, acc.Currency, v.ccy, v.at, acc.Name+" cash")
 }
@@ -573,17 +605,16 @@ type pair struct {
 	asset   *domain.Asset
 }
 
-// statementPairs lists the distinct (account, asset) couples having at least
-// one statement dated ≤ at, in first-seen order.
-func statementPairs(b *domain.Book, at domain.Date) []pair {
+// propertyPairs lists properties acquired or declared by the valuation date.
+func (v *valuer) propertyPairs() []pair {
 	type key struct {
 		acc   domain.AccountID
 		asset domain.AssetID
 	}
 	seen := map[key]bool{}
 	var out []pair
-	for _, t := range Sorted(b) {
-		if at.Before(t.Date) || t.Kind != domain.Statement || t.Asset == "" {
+	for _, t := range v.ordered {
+		if v.at.Before(t.Date) || (t.Kind != domain.Statement && t.Kind != domain.Buy) || t.Asset == "" {
 			continue
 		}
 		k := key{t.Account, t.Asset}
@@ -591,9 +622,9 @@ func statementPairs(b *domain.Book, at domain.Date) []pair {
 			continue
 		}
 		seen[k] = true
-		acc, errA := b.Account(string(t.Account))
-		asset, errB := b.Asset(string(t.Asset))
-		if errA != nil || errB != nil {
+		acc, errA := v.b.Account(string(t.Account))
+		asset, errB := v.b.Asset(string(t.Asset))
+		if errA != nil || errB != nil || asset.Kind != domain.Property {
 			continue
 		}
 		out = append(out, pair{acc, asset})

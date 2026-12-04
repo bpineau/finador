@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/shopspring/decimal"
@@ -29,13 +30,23 @@ func ImportCSV(b *domain.Book, r io.Reader) (added, skipped int, err error) {
 	for i, name := range header {
 		col[strings.ToLower(strings.TrimSpace(name))] = i
 	}
+	// Validate the full batch before publishing its new assets and transactions.
+	// A buy can appear after a statement for the same date in the CSV.
+	draft := *b
+	draft.Transactions = slices.Clone(b.Transactions)
+	draft.Assets = slices.Clone(b.Assets)
+	type statementRow struct {
+		line int
+		tx   domain.Transaction
+	}
+	var statements []statementRow
 	for line := 2; ; line++ {
 		record, err := cr.Read()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return added, skipped, err
+			return 0, 0, err
 		}
 		get := func(name string) string {
 			if i, ok := col[name]; ok && i < len(record) {
@@ -43,16 +54,33 @@ func ImportCSV(b *domain.Book, r io.Reader) (added, skipped int, err error) {
 			}
 			return ""
 		}
-		tx, err := rowToTx(b, get)
+		tx, err := rowToTx(&draft, get)
 		if err != nil {
-			return added, skipped, fmt.Errorf("line %d: %w", line, err)
+			return 0, 0, fmt.Errorf("line %d: %w", line, err)
 		}
-		if AddImported(b, tx) {
+		if AddImported(&draft, tx) {
 			added++
+			if tx.Kind == domain.Statement && tx.Asset != "" {
+				statements = append(statements, statementRow{line, tx})
+			}
 		} else {
 			skipped++
 		}
 	}
+	for _, row := range statements {
+		acc, err := draft.Account(string(row.tx.Account))
+		if err != nil {
+			return 0, 0, fmt.Errorf("line %d: %w", row.line, err)
+		}
+		asset, err := draft.AssetExact(string(row.tx.Asset))
+		if err != nil {
+			return 0, 0, fmt.Errorf("line %d: %w", row.line, err)
+		}
+		if err := CheckSecurityStatement(&draft, acc, asset, row.tx.Date); err != nil {
+			return 0, 0, fmt.Errorf("line %d: %w", row.line, err)
+		}
+	}
+	b.Assets, b.Transactions = draft.Assets, draft.Transactions
 	return added, skipped, nil
 }
 

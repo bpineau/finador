@@ -1,14 +1,14 @@
 //go:build unix
 
-package store
+package filelock
 
 import (
 	"os"
 	"syscall"
 )
 
-// lockSidecar serializes the short critical section of Save across processes.
-func lockSidecar(path string) (func(), error) {
+// Lock acquires an exclusive cross-process lock on a sidecar until the returned function is called.
+func Lock(path string) (func(), error) {
 	lf, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err

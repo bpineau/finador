@@ -179,7 +179,7 @@ func TestForReadFreshUsesCache(t *testing.T) {
 
 	// Seed a clean copy with a recent LastPull → not stale.
 	writeCopy(t, s, "local content")
-	if err := s.saveState(state{SHA: "sha1", LastPull: now, Dirty: false}); err != nil {
+	if err := s.saveState(state{SHA: "sha1", LastPull: now, Synced: digest([]byte("local content"))}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -207,7 +207,7 @@ func TestForReadStalePulls(t *testing.T) {
 
 	writeCopy(t, s, "old local")
 	old := now.Add(-2 * time.Hour) // older than readPullAfter (1h)
-	if err := s.saveState(state{SHA: "shaOld", LastPull: old, Dirty: false}); err != nil {
+	if err := s.saveState(state{SHA: "shaOld", LastPull: old, Synced: digest([]byte("old local"))}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -369,7 +369,7 @@ func TestForReadOfflineUsesCopy(t *testing.T) {
 
 	writeCopy(t, s, "stale local")
 	old := now.Add(-2 * time.Hour)
-	if err := s.saveState(state{SHA: "shaOld", LastPull: old, Dirty: false}); err != nil {
+	if err := s.saveState(state{SHA: "shaOld", LastPull: old, Synced: digest([]byte("stale local"))}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -660,7 +660,7 @@ func TestSyncCleanRefreshes(t *testing.T) {
 	s := newSyncer(t, b, &now)
 
 	writeCopy(t, s, "old")
-	if err := s.saveState(state{SHA: "shaOld", LastPull: now.Add(-2 * time.Hour), Dirty: false}); err != nil {
+	if err := s.saveState(state{SHA: "shaOld", LastPull: now.Add(-2 * time.Hour), Synced: digest([]byte("old"))}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1023,11 +1023,10 @@ func TestWorkingCopyLayout(t *testing.T) {
 	if want := strings.TrimSuffix(s.WorkingCopy(), ".fin") + ".state.json"; s.statePath != want {
 		t.Errorf("state path = %q, want %q", s.statePath, want)
 	}
-	// the branch is not part of the identity: the same file on another branch
-	// would still be the same ledger
+	// Each branch has its own remote history and may hold a distinct ledger.
 	other := GitHub{Owner: "alice", Repo: "data", Path: "portfolio.fin", Branch: "prod"}
-	if hashKey(other) != hashKey(gh) {
-		t.Error("hashKey should not depend on the branch")
+	if hashKey(other) == hashKey(gh) {
+		t.Error("different branches must have separate working copies")
 	}
 }
 
@@ -1063,6 +1062,9 @@ func TestAuthErrorSurfacesOnEveryPath(t *testing.T) {
 			now := time.Now()
 			s := newSyncer(t, &fakeBackend{authError: true}, &now)
 			writeCopy(t, s, "local")
+			if err := s.saveState(state{SHA: "sha1", Synced: digest([]byte("local"))}); err != nil {
+				t.Fatal(err)
+			}
 			if err := call(s); !errors.Is(err, ErrRemoteAuth) {
 				t.Errorf("%s = %v, want ErrRemoteAuth", name, err)
 			}
@@ -1098,7 +1100,7 @@ func TestUnusableCheckoutDirSurfaces(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			want: "sync state", // loadState cannot even read the sidecar
+			want: "checkout dir", // cannot create or lock the checkout
 		},
 		"the directory is read-only": {
 			apply: func(t *testing.T, s *Syncer) {
@@ -1112,7 +1114,7 @@ func TestUnusableCheckoutDirSurfaces(t *testing.T) {
 				}
 				t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 			},
-			want: "temp file", // nothing can be written atomically any more
+			want: "permission denied", // cannot create the sync lock or a temp file
 		},
 	}
 	for how, brk := range breaks {
@@ -1199,5 +1201,200 @@ func TestSaveDuringPushStaysDirty(t *testing.T) {
 	}
 	if string(b.data) != "v3 saved during the push" {
 		t.Fatalf("the second save never reached the remote: %q", b.data)
+	}
+}
+
+func TestSaveDuringPullSurvives(t *testing.T) {
+	now := time.Now()
+	b := &scriptedBackend{}
+	s := newSyncer(t, b, &now)
+	writeCopy(t, s, "base")
+	if err := s.saveState(state{SHA: "base-sha", Synced: digest([]byte("base"))}); err != nil {
+		t.Fatal(err)
+	}
+	b.fetch = func() ([]byte, Version, error) {
+		writeCopy(t, s, "saved while fetching")
+		return []byte("new remote"), "remote-sha", nil
+	}
+	_, _ = s.ForRead(t.Context())
+	if got := readCopy(t, s); got != "saved while fetching" {
+		t.Fatalf("fetch overwrote a local save: %q", got)
+	}
+	if sha, _, dirty := s.Status(); !dirty || sha != "base-sha" {
+		t.Fatalf("concurrent edit lost its merge base: sha %q, dirty %v", sha, dirty)
+	}
+}
+
+func TestSyncKeepsSaveDuringItsPush(t *testing.T) {
+	now := time.Now()
+	b := &fakeBackend{data: []byte("base"), sha: "sha1", counter: 1}
+	s := newSyncer(t, b, &now)
+	if _, err := s.ForWrite(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	writeCopy(t, s, "edit")
+	b.onPush = func() { writeCopy(t, s, "later edit") }
+	_, _ = s.Sync(t.Context(), nil)
+	if got := readCopy(t, s); got != "later edit" {
+		t.Fatalf("post-push refresh clobbered the second save: %q", got)
+	}
+	if _, _, dirty := s.Status(); !dirty {
+		t.Error("second edit should still need a push")
+	}
+}
+
+func TestExistingCopyWithoutSyncStateIsReconciled(t *testing.T) {
+	now := time.Now()
+	b := &fakeBackend{data: []byte("remote"), sha: "sha1", counter: 1}
+	s := newSyncer(t, b, &now)
+	writeCopy(t, s, "local edit")
+	if _, err := s.ForRead(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCopy(t, s); got != "local edit" {
+		t.Fatalf("first read clobbered the untracked copy: %q", got)
+	}
+	if _, err := s.Sync(t.Context(), (&stubMerge{}).fn); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(b.data); got != "local edit|remote"+mergeMarker {
+		t.Fatalf("sync failed to reconcile both sides: %q", got)
+	}
+}
+
+func TestAfterWriteWithoutChangesDoesNotPush(t *testing.T) {
+	now := time.Now()
+	b := &fakeBackend{data: []byte("base"), sha: "sha1", counter: 1}
+	s := newSyncer(t, b, &now)
+	if _, err := s.ForWrite(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AfterWrite(t.Context(), "no change", nil); err != nil {
+		t.Fatal(err)
+	}
+	if b.pushes != 0 {
+		t.Fatalf("an unchanged ledger made %d remote pushes", b.pushes)
+	}
+}
+
+func TestSwitchBranchBeforeFirstAccessPreservesLegacyCopy(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("FINADOR_CACHE_DIR", cache)
+	t.Setenv("FINADOR_CONFIG_DIR", t.TempDir())
+	original := GitHub{Owner: "alice", Repo: "data", Path: "portfolio.fin"}
+	if err := Save(Config{Source: "github", GitHub: &original}); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-upgrade checkout name did not include the branch.
+	legacy := filepath.Join(cache, "checkout", digest([]byte("alice/data/portfolio.fin"))[:32]+".fin")
+	if err := atomicWrite(legacy, []byte("pending original edit")); err != nil {
+		t.Fatal(err)
+	}
+	other := original
+	other.Branch = "experiment"
+	if err := Save(Config{Source: "github", GitHub: &other}); err != nil {
+		t.Fatal(err)
+	}
+	b := &fakeBackend{data: []byte("experimental ledger"), sha: "sha1"}
+	s, err := NewSyncer(b, other, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ForRead(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if s.WorkingCopy() == legacy || readCopy(t, s) != "experimental ledger" {
+		t.Fatalf("branch uses a different branch's checkout at %s", s.WorkingCopy())
+	}
+	for _, branch := range []string{"master", ""} {
+		original.Branch = branch
+		path, err := WorkingCopyPath(original)
+		if err != nil || path != legacy {
+			t.Fatalf("old branch %q lost its checkout: %q, %v", branch, path, err)
+		}
+	}
+	got, err := os.ReadFile(legacy)
+	if err != nil || string(got) != "pending original edit" {
+		t.Fatalf("lost pending edit: %q, %v", got, err)
+	}
+	// A missing working copy can be pulled again at the existing keychain path.
+	if err := os.Remove(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := WorkingCopyPath(original); err != nil || path != legacy {
+		t.Fatalf("lost bound checkout path after local removal: %q, %v", path, err)
+	}
+}
+
+func TestAdoptKeepsUnpushedWorkingCopy(t *testing.T) {
+	now := time.Now()
+	b := &fakeBackend{data: []byte("original"), sha: "sha1", counter: 1}
+	s := newSyncer(t, b, &now)
+	if _, err := s.ForWrite(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	writeCopy(t, s, "unpublished")
+	// --force is permission to replace the REMOTE with the supplied source.
+	if err := s.Adopt(t.Context(), []byte("source"), "adopt", true); err == nil {
+		t.Fatal("adopt accepted an existing unpublished working copy")
+	}
+	if readCopy(t, s) != "unpublished" || string(b.data) != "original" {
+		t.Fatal("adopt changed the remote or discarded the unpublished local copy")
+	}
+}
+
+func TestLegacySidecarUsesGitBlobVersionToProtectUnsavedPush(t *testing.T) {
+	// git hash-object --stdin of the three bytes "v1\n" (a pre-fingerprint checkout).
+	const base = "626799f0f85326a8c1fc522db584e86cdfccd51f"
+	for _, test := range []struct {
+		content string
+		want    string
+	}{
+		{"v1\n", "new remote"},
+		{"local edit", "local edit"},
+	} {
+		t.Run(test.content, func(t *testing.T) {
+			now := time.Now()
+			b := &fakeBackend{data: []byte("new remote"), sha: "new-sha"}
+			s := newSyncer(t, b, &now)
+			writeCopy(t, s, test.content)
+			if err := s.saveState(state{SHA: base}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.ForRead(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := readCopy(t, s); got != test.want {
+				t.Fatalf("legacy checkout after stale read is %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestAdoptCanSeedRemoteFromUntrackedWorkingCopy(t *testing.T) {
+	now := time.Now()
+	b := &fakeBackend{}
+	s := newSyncer(t, b, &now)
+	writeCopy(t, s, "unpublished")
+	if err := s.Adopt(t.Context(), []byte("unpublished"), "adopt", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, dirty := s.Status(); dirty || string(b.data) != "unpublished" {
+		t.Fatal("adopting the existing bytes should seed the remote and mark the copy synced")
+	}
+}
+
+func TestDirtyFlagWithoutWorkingCopyRecoversRemote(t *testing.T) {
+	now := time.Now()
+	b := &fakeBackend{data: []byte("remote"), sha: "sha1"}
+	s := newSyncer(t, b, &now)
+	if err := s.saveState(state{SHA: "sha1", Dirty: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ForRead(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := readCopy(t, s); got != "remote" {
+		t.Fatalf("recovered checkout is %q", got)
 	}
 }

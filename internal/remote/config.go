@@ -83,6 +83,18 @@ func Save(c Config) error {
 	if err != nil {
 		return err
 	}
+	// A legacy checkout has no branch in its name. Bind it while the
+	// previous config still identifies its branch, including on remote off.
+	if prior, err := Load(); err == nil && prior.Source == "github" {
+		if _, err := WorkingCopyPath(*prior.GitHub); err != nil {
+			return err
+		}
+	}
+	if c.Source == "github" {
+		if _, err := WorkingCopyPath(*c.GitHub); err != nil {
+			return err
+		}
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("mkdir config dir: %w", err)

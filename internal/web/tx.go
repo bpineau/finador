@@ -486,7 +486,7 @@ func (s *Server) assetRename(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.file.Save(); err != nil {
+	if err := s.save(); err != nil {
 		asset.Name = old
 		s.renderError(w, http.StatusInternalServerError, "could not save: "+err.Error())
 		return

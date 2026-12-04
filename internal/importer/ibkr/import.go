@@ -248,8 +248,10 @@ func Import(b *domain.Book, r io.Reader, opts Options) (Result, error) {
 		return zero, err
 	}
 
+	draft := *b
+	draft.Assets = slices.Clone(b.Assets)
 	im := &importer{
-		b: b, acc: acc, opts: opts,
+		b: &draft, acc: acc, opts: opts,
 		instruments: instruments(rows),
 		assets:      map[string]*domain.Asset{},
 		missing:     map[string]bool{},
@@ -266,6 +268,7 @@ func Import(b *domain.Book, r io.Reader, opts Options) (Result, error) {
 			strings.Join(slices.Sorted(maps.Keys(im.missing)), ", "))
 	}
 
+	b.Assets = draft.Assets
 	res := Result{Ignored: im.ignored, BeforeSince: im.beforeSince, CorporateActions: im.actions}
 	for _, st := range im.txs {
 		if b.HasImportHash(st.tx.ImportHash) || portfolio.HasLegacyImport(b, st.legacy, st.tx) {
@@ -404,7 +407,7 @@ func (im *importer) trade(r row) error {
 	if err != nil {
 		return err
 	}
-	qty, err := number(r.get("Quantity"))
+	qty, err := requiredNumber(r.get("Quantity"))
 	if err != nil {
 		return fmt.Errorf("quantity: %w", err)
 	}
@@ -420,7 +423,11 @@ func (im *importer) trade(r row) error {
 		return fmt.Errorf("commission: %w", err)
 	}
 	if proceeds.IsZero() {
-		price, err := number(r.getAny("T. Price", "TradePrice", "Price"))
+		unit := r.getAny("T. Price", "TradePrice", "Price")
+		if unit == "" && r.get("Proceeds") == "" {
+			return errors.New("trade requires proceeds or a unit price")
+		}
+		price, err := number(unit)
 		if err != nil {
 			return fmt.Errorf("price: %w", err)
 		}
@@ -437,7 +444,11 @@ func (im *importer) trade(r row) error {
 	}
 
 	symbol := r.get("Symbol")
-	asset, err := im.asset(symbol, "", ccy)
+	isin := r.getAny("ISIN", "Security ID")
+	if !isISIN(isin) {
+		isin = ""
+	}
+	asset, err := im.asset(symbol, isin, ccy)
 	if err != nil {
 		return err
 	}
@@ -530,20 +541,20 @@ func (im *importer) cashFlow(r row) error {
 // Options.Since, which the caller drops just the same.
 func (im *importer) income(r row) (ccy domain.Currency, date domain.Date, amount decimal.Decimal, description string, ok bool, err error) {
 	raw := r.get("Currency")
-	if len(raw) != 3 {
+	if raw == "Total" || strings.HasPrefix(raw, "Total ") {
+		return "", date, amount, "", false, nil
+	}
+	if date, err = tradeDate(r.getAny("Date", "Settle Date", "Value Date", "Date/Time")); err != nil {
+		return "", date, amount, "", false, err
+	}
+	if im.before(date) {
 		return "", date, amount, "", false, nil
 	}
 	if ccy, err = currency(raw); err != nil {
 		return "", date, amount, "", false, err
 	}
-	if date, err = tradeDate(r.getAny("Date", "Settle Date", "Value Date", "Date/Time")); err != nil {
-		return "", date, amount, "", false, err
-	}
-	if amount, err = number(r.get("Amount")); err != nil {
-		return "", date, amount, "", false, err
-	}
-	if im.before(date) {
-		return "", date, amount, "", false, nil
+	if amount, err = requiredNumber(r.get("Amount")); err != nil {
+		return "", date, amount, "", false, fmt.Errorf("amount: %w", err)
 	}
 	return ccy, date, amount, r.get("Description"), true, nil
 }
@@ -616,25 +627,35 @@ func fingerprint(joined string) string {
 
 // asset resolves the security a statement line is about: by ISIN first (an
 // ISIN survives a reticker and does not depend on the listing exchange),
-// then by the IBKR symbol, both through the book's own tiered resolution -
+// then by the IBKR symbol, both through exact references -
 // so an ambiguity propagates instead of quietly creating a second asset.
 func (im *importer) asset(symbol, isin string, ccy domain.Currency) (*domain.Asset, error) {
 	if symbol == "" {
 		return nil, errors.New("no instrument symbol")
 	}
-	if asset, ok := im.assets[symbol]; ok {
-		return asset, nil
-	}
 	known := im.instruments[symbol]
+	if known.ambiguous {
+		return nil, fmt.Errorf("%s: statement lists more than one ISIN for this symbol", symbol)
+	}
+	if isin != "" && known.isin != "" && !strings.EqualFold(isin, known.isin) {
+		return nil, fmt.Errorf("%s: conflicting statement ISINs %s and %s", symbol, isin, known.isin)
+	}
 	isin = cmp.Or(isin, known.isin)
+	if known.isin == "" && isin != "" {
+		known.isin = isin
+		im.instruments[symbol] = known
+	}
+	if asset, ok := im.assets[symbol]; ok {
+		return checkedSecurity(asset, isin)
+	}
 	for _, ref := range []string{isin, symbol} {
 		if ref == "" {
 			continue
 		}
-		asset, err := im.b.Asset(ref)
+		asset, err := im.b.AssetExact(ref)
 		if err == nil {
 			im.assets[symbol] = asset
-			return asset, nil
+			return checkedSecurity(asset, isin)
 		}
 		if !errors.Is(err, domain.ErrNotFound) {
 			return nil, err // ambiguity: never mask it by creating
@@ -655,9 +676,22 @@ func (im *importer) asset(symbol, isin string, ccy domain.Currency) (*domain.Ass
 	return asset, nil
 }
 
+// checkedSecurity verifies that an exact symbol or alias still identifies the
+// security named on this line. Symbols can be reassigned to another ISIN.
+func checkedSecurity(a *domain.Asset, isin string) (*domain.Asset, error) {
+	if a.Kind != domain.Security {
+		return nil, fmt.Errorf("%s is not a security", a.Name)
+	}
+	if a.ISIN != "" && isin != "" && !strings.EqualFold(a.ISIN, isin) {
+		return nil, fmt.Errorf("%s: book ISIN %s differs from statement ISIN %s", a.Name, a.ISIN, isin)
+	}
+	return a, nil
+}
+
 // instrument is what the Financial Instrument Information section says about
 // a symbol.
 type instrument struct {
+	ambiguous   bool
 	isin        string
 	description string
 }
@@ -670,7 +704,14 @@ func instruments(rows []row) map[string]instrument {
 			continue
 		}
 		if symbol := r.get("Symbol"); symbol != "" {
-			out[symbol] = instrument{isin: rowISIN(r), description: r.get("Description")}
+			item := out[symbol]
+			isin := rowISIN(r)
+			if item.isin != "" && isin != "" && !strings.EqualFold(item.isin, isin) {
+				item.ambiguous = true
+			}
+			item.isin = cmp.Or(isin, item.isin)
+			item.description = cmp.Or(r.get("Description"), item.description)
+			out[symbol] = item
 		}
 	}
 	return out
@@ -725,6 +766,13 @@ func isISIN(s string) bool {
 		}
 	}
 	return true
+}
+
+func requiredNumber(s string) (decimal.Decimal, error) {
+	if s == "" {
+		return decimal.Zero, errors.New("missing number")
+	}
+	return number(s)
 }
 
 // number reads an IBKR figure: an empty cell is zero, thousands separators

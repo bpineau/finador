@@ -43,7 +43,11 @@ func TestWriteScriptEmitsReplayOrder(t *testing.T) {
 		ID: "00000000000000000000002", Date: day, Account: acc.ID, Asset: asset.ID,
 		Kind: domain.Sell, Quantity: decimal.RequireFromString("10"), Amount: money("1500"),
 	}
-	b.Transactions = []*domain.Transaction{sell, buy}
+	statement := &domain.Transaction{
+		ID: "00000000000000000000000", Date: day, Account: acc.ID, Asset: asset.ID,
+		Kind: domain.Statement, Amount: money("1730"),
+	}
+	b.Transactions = []*domain.Transaction{sell, statement, buy}
 
 	var out strings.Builder
 	if err := writeScript(&out, b); err != nil {
@@ -53,6 +57,9 @@ func TestWriteScriptEmitsReplayOrder(t *testing.T) {
 	sellAt := strings.Index(out.String(), "fin asset sell")
 	if buyAt < 0 || sellAt < 0 {
 		t.Fatalf("script does not carry both trades:\n%s", out.String())
+	}
+	if statementAt := strings.Index(out.String(), "fin asset set"); statementAt < sellAt {
+		t.Errorf("the closing statement must follow the trades: %s", out.String())
 	}
 	if buyAt > sellAt {
 		t.Fatalf("script emits the sell before the buy, replaying in the wrong order:\n%s", out.String())

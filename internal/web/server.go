@@ -6,6 +6,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -20,20 +21,21 @@ import (
 	"finador/internal/store"
 )
 
-// Sync wires the web server to the remote (nil in local mode). Push persists
-// the just-saved working copy (commit + push) and reports whether reconciling a
-// conflict rewrote the working copy - in which case the server must Reload its
-// in-memory File so it reflects the merged remote records (e.g. a transaction
-// added concurrently from the Android client) and its disk stamp is fresh
-// again. Both run under the server's write lock and must not call back in.
+// Sync pushes the just-saved working copy under the server's write lock.
+// Conflict reconciliation may update the working copy even if the push fails.
 type Sync struct {
-	Push   func(ctx context.Context, msg string) (reload bool, err error)
-	Reload func() (*store.File, error)
+	Push func(ctx context.Context, msg string) error
 }
 
 const intradayTTL = 3 * time.Minute
 
+type spotEntry struct {
+	market.Quote
+	key string
+}
+
 type intradayEntry struct {
+	key string
 	day domain.Date
 	at  time.Time
 	pts []market.IntradayPoint
@@ -50,7 +52,7 @@ type Server struct {
 	sync       *Sync
 	intradayMu sync.Mutex
 	intraday   map[domain.AssetID]intradayEntry
-	spot       map[domain.AssetID]market.Quote // freshest quotes; written under mu
+	spot       map[domain.AssetID]spotEntry // freshest quotes; written under mu
 }
 
 // NewServer wraps an already-unlocked file. sync is nil in local mode;
@@ -74,6 +76,7 @@ func (s *Server) intradayFor(ctx context.Context, asset *domain.Asset) ([]market
 
 	s.intradayMu.Lock()
 	e, cached := s.intraday[asset.ID]
+	cached = cached && e.key == asset.QuoteKey()
 	fresh := cached && e.day == today && time.Since(e.at) < intradayTTL
 	s.intradayMu.Unlock()
 
@@ -87,14 +90,14 @@ func (s *Server) intradayFor(ctx context.Context, asset *domain.Asset) ([]market
 		return nil, false
 	}
 
-	ref := market.Ref{Symbol: asset.Ticker, ISIN: asset.ISIN}
+	ref := market.Ref{Symbol: asset.Ticker, ISIN: asset.ISIN, Currency: asset.Currency}
 	data, err := s.source.Intraday(ctx, ref)
-	if err != nil {
+	if err != nil || (data.Currency != "" && data.Currency != asset.Currency) {
 		return nil, false
 	}
 
 	s.intradayMu.Lock()
-	s.intraday[asset.ID] = intradayEntry{day: today, at: time.Now(), pts: data.Points}
+	s.intraday[asset.ID] = intradayEntry{key: asset.QuoteKey(), day: today, at: time.Now(), pts: data.Points}
 	s.intradayMu.Unlock()
 
 	return data.Points, true
@@ -111,18 +114,25 @@ func (s *Server) syncSaved(ctx context.Context, msg string) error {
 	if s.sync == nil {
 		return nil
 	}
-	reload, err := s.sync.Push(ctx, msg)
-	if err != nil {
-		return err
-	}
-	if reload && s.sync.Reload != nil {
-		f, rerr := s.sync.Reload()
-		if rerr != nil {
-			return rerr
-		}
-		s.file = f
+	err := s.sync.Push(ctx, msg)
+	return errors.Join(err, s.reload())
+}
+
+func (s *Server) reload() error {
+	if err := s.file.ReloadIfChanged(); err != nil {
+		return fmt.Errorf("could not reload the ledger, restart finador serve: %w", err)
 	}
 	return nil
+}
+
+// save refuses a stale submission and refreshes the book so the next
+// submission can build on the external writer's authenticated changes.
+func (s *Server) save() error {
+	err := s.file.Save()
+	if errors.Is(err, store.ErrConcurrent) {
+		return errors.Join(err, s.reload())
+	}
+	return err
 }
 
 // persist saves the ledger then pushes it. A failed Save reverts the book to
@@ -139,7 +149,7 @@ func (s *Server) revert() {
 }
 
 func (s *Server) persist(ctx context.Context, msg string) error {
-	if err := s.file.Save(); err != nil {
+	if err := s.save(); err != nil {
 		s.revert()
 		return err
 	}
@@ -230,10 +240,12 @@ func (s *Server) refresh2(ctx context.Context, maxAge time.Duration, daily bool)
 // asset page silent. Callers hold the write lock.
 func (s *Server) mergeSpot(quotes map[domain.AssetID]market.Quote) {
 	if s.spot == nil {
-		s.spot = map[domain.AssetID]market.Quote{}
+		s.spot = map[domain.AssetID]spotEntry{}
 	}
-	for id, q := range quotes {
-		s.spot[id] = q
+	for _, a := range s.file.Book.Assets {
+		if q, ok := quotes[a.ID]; ok {
+			s.spot[a.ID] = spotEntry{Quote: q, key: a.QuoteKey()}
+		}
 	}
 }
 
@@ -250,7 +262,7 @@ func (s *Server) quoteNote(asset *domain.Asset) string {
 				last.Close, asset.Currency, last.Date, e.NAV.Date, e.Proxy)
 		}
 	}
-	if q, ok := s.spot[asset.ID]; ok {
+	if q, ok := s.spot[asset.ID]; ok && q.key == asset.QuoteKey() {
 		if q.Live && q.Estimated {
 			return fmt.Sprintf("last quote %.2f %s · estimated at %s (proxy, no NAV yet)", q.Price, q.Currency, q.Time.Format("15:04 MST"))
 		}

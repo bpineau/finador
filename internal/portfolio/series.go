@@ -59,7 +59,7 @@ func (r SeriesResult) PerfFlows() []perf.Flow {
 // FX data contribute zero (a curve must stay drawable). A zero `from`
 // defaults to the first transaction.
 func Series(b *domain.Book, scope Scope, from, to domain.Date, ccy domain.Currency, fx FX) (SeriesResult, error) {
-	txs := Sorted(b)
+	txs := ClosingOrder(b)
 	if from.IsZero() {
 		if len(txs) == 0 {
 			return SeriesResult{}, errors.New("no transactions: nothing to plot")
@@ -78,15 +78,10 @@ func Series(b *domain.Book, scope Scope, from, to domain.Date, ccy domain.Curren
 		// shares held at the previous close, so a share bought that day
 		// comes without it and a share sold that day still collects it.
 		w.applyDividends(d, from.Before(d))
-		// Apply all transactions up to and including day d, one calendar day
-		// at a time (applyDay owns the order inside a day).
-		// Transactions strictly after from are collected as flows.
 		for ti < len(txs) && !d.Before(txs[ti].Date) {
-			start, day := ti, txs[ti].Date
-			for ti < len(txs) && txs[ti].Date == day {
-				ti++
-			}
-			w.applyDay(txs[start:ti], from.Before(day)) // strictly after from → flows
+			t := txs[ti]
+			w.applyTx(t, from.Before(t.Date))
+			ti++
 		}
 		gross, net := w.valueAt(d)
 		out.Points = append(out.Points, SeriesPoint{Date: d, Gross: gross, Net: net})
@@ -143,10 +138,11 @@ type pairState struct {
 
 	// last statement (property: the whole estimate; security: a NAV observation
 	// of stmtQty shares, scaled per share when the quantity later changes)
-	stmt    *domain.Money
-	stmtQty float64
-	first   float64 // first statement converted to display ccy at its date
-	hasFst  bool
+	stmt        *domain.Money
+	stmtQty     float64
+	first       float64 // paid opening cost, or first estimate for an adopted property
+	hasFst      bool
+	paidOpening bool
 }
 
 type accountState struct {
@@ -202,6 +198,9 @@ func (w *walker) conv(m domain.Money, to domain.Currency, at domain.Date, what s
 
 // convF converts a float amount from one currency to another; returns 0 on failure.
 func (w *walker) convF(amount float64, from, to domain.Currency, at domain.Date, what string) float64 {
+	if amount == 0 {
+		return 0
+	}
 	v, err := w.fx.Convert(amount, from, to, at)
 	if err != nil {
 		w.warn(what, from, to, at)
@@ -281,31 +280,6 @@ func (w *walker) addFlow(d domain.Date, amount float64, collect bool) {
 	}
 }
 
-// applyDay applies the records of ONE calendar day: first everything that
-// moves a position or a balance, then that day's statements.
-//
-// A statement declares a TOTAL at its date - the pair's whole value, the
-// account's whole cash - so it must read the day's trades and flows rather
-// than be overwritten by them. Value() reads it exactly that way (the
-// per-share scaling divides by Quantity at the statement's DATE, and the cash
-// anchor supersedes every flow dated on or before it), and the two must agree
-// pointwise. Ordering the day this way is what makes them agree: replaying in
-// plain (date, id) order made a deposit typed after a same-day cash statement
-// count twice, and a buy typed after a same-day security statement scale that
-// statement by the whole position (see D39).
-func (w *walker) applyDay(day []*domain.Transaction, collect bool) {
-	for _, t := range day {
-		if t.Kind != domain.Statement {
-			w.applyTx(t, collect)
-		}
-	}
-	for _, t := range day {
-		if t.Kind == domain.Statement {
-			w.applyTx(t, collect)
-		}
-	}
-}
-
 func (w *walker) applyTx(t *domain.Transaction, collect bool) {
 	acc := w.accounts[t.Account]
 	if acc == nil {
@@ -336,6 +310,16 @@ func (w *walker) applyTx(t *domain.Transaction, collect bool) {
 		}
 		label := p.asset.Name
 		disp := w.convTx(t, w.ccy)
+		if p.asset.Kind == domain.Property && !p.hasFst {
+			// Carry the acquisition at cost until the first estimate.
+			p.first += sign * disp
+			p.paidOpening = p.paidOpening || (t.Kind == domain.Buy && t.Amount.Amount.IsPositive())
+			acc.flowBasis += sign * disp
+			if w.scope.hasAsset(acc.acc, p.asset) {
+				w.addFlow(t.Date, sign*disp, collect)
+			}
+			return
+		}
 		qtyBefore := max(0, p.qty) // a sell moves no more market value than was held
 
 		// Update position state (not for property - property stays statement-valued)
@@ -452,12 +436,18 @@ func (w *walker) applyTx(t *domain.Transaction, collect bool) {
 		prevHeld := 0.0
 		if !isFirstStmt {
 			prevHeld = w.conv(*p.stmt, w.ccy, t.Date, p.asset.Name)
+		} else if p.paidOpening {
+			prevHeld = max(0, p.first)
 		}
 		m := t.Amount
 		p.stmt = &m
 		p.stmtQty = p.qty
 		if !p.hasFst && p.asset.Kind == domain.Property {
-			p.first = w.conv(t.Amount, w.ccy, t.Date, what)
+			if p.paidOpening {
+				p.first = max(0, p.first)
+			} else {
+				p.first = w.conv(t.Amount, w.ccy, t.Date, what)
+			}
 			p.hasFst = true
 		}
 		// A statement re-declares a value rather than observing a market, so the
@@ -529,9 +519,10 @@ func (w *walker) valueAt(d domain.Date) (gross, net float64) {
 		var val float64
 		switch {
 		case p.asset.Kind == domain.Property:
-			// Property: valued by last statement
 			if p.stmt != nil {
 				val = w.conv(*p.stmt, w.ccy, d, p.asset.Name)
+			} else if p.paidOpening {
+				val = max(0, p.first)
 			}
 		default:
 			// Security: market price with forward-fill; then the last statement,
@@ -563,7 +554,7 @@ func (w *walker) valueAt(d domain.Date) (gross, net float64) {
 		case domain.TaxOnGains:
 			basis := p.basis
 			if p.asset.Kind == domain.Property {
-				basis = p.first
+				basis = max(0, p.first)
 			}
 			positionTax += max(0, val-basis) * rate(accSt.acc.Tax)
 		}
@@ -611,7 +602,7 @@ func (w *walker) valueAt(d domain.Date) (gross, net float64) {
 				// Add first-statement basis for property assets in this account
 				for _, k := range w.order {
 					p := w.pairs[k]
-					if p.acc.ID == accID && p.asset.Kind == domain.Property && p.hasFst {
+					if p.acc.ID == accID && p.asset.Kind == domain.Property && p.hasFst && !p.paidOpening {
 						basis += p.first
 					}
 				}

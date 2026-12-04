@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"finador/internal/paths"
+	"finador/internal/filelock"
 )
 
 // state is the sidecar that tracks what the local working copy knows about the
@@ -25,8 +25,8 @@ type state struct {
 	// Synced is the sha256 of the working-copy bytes known to match the remote
 	// at SHA (set by a pull, a push, an adoption). A copy whose bytes differ
 	// holds local changes even when Dirty says otherwise: a save that crashed
-	// before its push, or one that landed while a push was in flight. Empty in
-	// a state written before the field existed: Dirty alone decides then.
+	// before pushing, or one that landed while a push was in flight. Older
+	// sidecars use the Git blob version to establish the same baseline.
 	Synced string `json:"synced,omitempty"`
 }
 
@@ -40,17 +40,24 @@ func digest(data []byte) string {
 // lacks: the Dirty flag, or bytes that differ from the last synced ones. A
 // pull must never run while it is true, or it would clobber them.
 func (s *Syncer) localChanges(st state) bool {
-	if st.Dirty {
-		return true
-	}
-	if st.Synced == "" {
-		return false
-	}
+	current, err := s.copyDigest()
+	return err != nil || st.unpublished(current)
+}
+
+func (st state) unpublished(current string) bool {
+	return current != "" && (st.Dirty || current != st.Synced)
+}
+
+// copyDigest returns an empty fingerprint only for an absent working copy.
+func (s *Syncer) copyDigest() (string, error) {
 	data, err := os.ReadFile(s.copyPath)
-	if err != nil {
-		return false // no copy: nothing to lose
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
 	}
-	return digest(data) != st.Synced
+	if err != nil {
+		return "", err
+	}
+	return digest(data), nil
 }
 
 // MergeFunc reconciles the remote file (at remotePath) INTO the local working
@@ -74,27 +81,9 @@ type Syncer struct {
 	clock         func() time.Time
 }
 
-// hashKey derives a stable, filesystem-safe key from owner/repo/path so the
-// working copy and state live at a deterministic location across runs.
-func hashKey(gh GitHub) string {
-	sum := sha256.Sum256([]byte(gh.Owner + "/" + gh.Repo + "/" + gh.Path))
-	return hex.EncodeToString(sum[:16])
-}
-
-// WorkingCopyPath is where the working copy of gh lives. Derived from a stable
-// hash of owner/repo/path, so it is the same on every run - and knowable
-// without a Backend, which is how the CLI can advertise it as the --db default.
-func WorkingCopyPath(gh GitHub) (string, error) {
-	base, err := paths.Cache()
-	if err != nil {
-		return "", fmt.Errorf("cache dir: %w", err)
-	}
-	return filepath.Join(base, "checkout", hashKey(gh)+".fin"), nil
-}
-
 // NewSyncer builds a Syncer for the given backend and remote coordinates. The
 // working copy and state paths are derived from a stable hash of the
-// owner/repo/path under the checkout directory.
+// owner/repo/path/branch under the checkout directory.
 func NewSyncer(b Backend, gh GitHub, readPullAfter time.Duration) (*Syncer, error) {
 	copyPath, err := WorkingCopyPath(gh)
 	if err != nil {
@@ -124,9 +113,25 @@ func (s *Syncer) HasWorkingCopy() bool { return s.copyExists() }
 // installs them as the working copy + state, so the next read uses them. It
 // refuses to overwrite an existing remote file unless force is set.
 func (s *Syncer) Adopt(ctx context.Context, data []byte, message string, force bool) error {
-	st, err := s.loadState()
+	st, unlock, err := s.lockState()
 	if err != nil {
 		return err
+	}
+	defer unlock()
+	// Adoption replaces the local checkout as well as the remote. Hold the
+	// ledger lock until both are installed so a local save cannot disappear.
+	unlockCopy, err := filelock.Lock(s.copyPath + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlockCopy()
+	current, err := s.copyDigest()
+	if err != nil {
+		return err
+	}
+	adopted := digest(data)
+	if current != adopted && st.unpublished(current) {
+		return fmt.Errorf("working copy has unpublished changes - run finador sync before adopting")
 	}
 	var base Version
 	switch _, v, ferr := s.backend.Fetch(ctx); {
@@ -150,7 +155,7 @@ func (s *Syncer) Adopt(ctx context.Context, data []byte, message string, force b
 	st.SHA = newSHA
 	st.LastPull = s.now()
 	st.Dirty = false
-	st.Synced = digest(data)
+	st.Synced = adopted
 	return s.saveState(st)
 }
 
@@ -190,6 +195,24 @@ func (s *Syncer) copyExists() bool {
 	return err == nil
 }
 
+// lockState serializes each remote operation across processes. Local Save only
+// needs the ledger lock, which pull takes briefly when installing fetched bytes.
+func (s *Syncer) lockState() (state, func(), error) {
+	if err := s.EnsureDir(); err != nil {
+		return state{}, nil, err
+	}
+	unlock, err := filelock.Lock(s.statePath + ".lock")
+	if err != nil {
+		return state{}, nil, fmt.Errorf("lock sync state: %w", err)
+	}
+	st, err := s.loadState()
+	if err != nil {
+		unlock()
+		return state{}, nil, err
+	}
+	return st, unlock, nil
+}
+
 // loadState reads the state sidecar. A missing sidecar yields the zero value
 // (SHA:"", Dirty:false, LastPull: zero) and no error.
 func (s *Syncer) loadState() (state, error) {
@@ -203,6 +226,17 @@ func (s *Syncer) loadState() (state, error) {
 	var st state
 	if err := json.Unmarshal(data, &st); err != nil {
 		return state{}, fmt.Errorf("parse sync state: %w", err)
+	}
+	if st.Synced == "" && st.SHA != "" && !st.Dirty {
+		// Upgrade the fingerprint only when these bytes actually match the
+		// last GitHub blob. A crash before pushing an edit also predates Synced.
+		raw, err := os.ReadFile(s.copyPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return state{}, err
+		}
+		if err == nil && gitBlobVersion(raw) == st.SHA {
+			st.Synced = digest(raw)
+		}
 	}
 	return st, nil
 }
@@ -261,13 +295,28 @@ func (s *Syncer) pull(ctx context.Context, st *state) (offline bool, err error) 
 	data, v, err := s.backend.Fetch(ctx)
 	switch {
 	case err == nil:
-		if werr := atomicWrite(s.copyPath, data); werr != nil {
-			return false, werr
+		unlock, lerr := filelock.Lock(s.copyPath + ".lock")
+		if lerr != nil {
+			return false, lerr
+		}
+		defer unlock()
+		current, rerr := s.copyDigest()
+		if rerr != nil {
+			return false, rerr
+		}
+		if current != "" && current != st.Synced {
+			return false, errors.New("working copy changed during sync - retry to reconcile")
+		}
+		synced := digest(data)
+		if current != synced {
+			if werr := atomicWrite(s.copyPath, data); werr != nil {
+				return false, werr
+			}
 		}
 		st.SHA = v
 		st.LastPull = s.now()
 		st.Dirty = false
-		st.Synced = digest(data)
+		st.Synced = synced
 		return false, nil
 	case errors.Is(err, ErrRemoteMissing):
 		st.SHA = ""
@@ -388,10 +437,11 @@ func (s *Syncer) reconcile(ctx context.Context, merge MergeFunc) (Version, error
 //   - offline     → warn "using local copy"; with no copy at all → error.
 //   - otherwise   → use the copy.
 func (s *Syncer) ForRead(ctx context.Context) (warnings []string, err error) {
-	st, err := s.loadState()
+	st, unlock, err := s.lockState()
 	if err != nil {
 		return nil, err
 	}
+	defer unlock()
 
 	// INVARIANT 4 / dirty-not-clobbered: never pull over unpushed local edits.
 	if s.localChanges(st) {
@@ -435,10 +485,11 @@ func (s *Syncer) ForRead(ctx context.Context) (warnings []string, err error) {
 //     First-init (ErrRemoteMissing and no copy) → proceed; the caller/store
 //     creates the copy and the first push creates the remote.
 func (s *Syncer) ForWrite(ctx context.Context, merge MergeFunc) (warnings []string, err error) {
-	st, err := s.loadState()
+	st, unlock, err := s.lockState()
 	if err != nil {
 		return nil, err
 	}
+	defer unlock()
 
 	if s.localChanges(st) {
 		// Push the unpushed edits before mutating again so we build on the
@@ -477,9 +528,14 @@ func (s *Syncer) ForWrite(ctx context.Context, merge MergeFunc) (warnings []stri
 // merge. Offline → the working copy is kept dirty and pushed at the next online
 // access; no error is returned (the local write stands).
 func (s *Syncer) AfterWrite(ctx context.Context, message string, merge MergeFunc) (warnings []string, err error) {
-	st, err := s.loadState()
+	st, unlock, err := s.lockState()
 	if err != nil {
 		return nil, err
+	}
+	defer unlock()
+
+	if st.Synced != "" && !s.localChanges(st) && s.copyExists() {
+		return nil, nil
 	}
 
 	offline, perr := s.pushCopy(ctx, &st, message, merge)
@@ -499,10 +555,11 @@ func (s *Syncer) AfterWrite(ctx context.Context, message string, merge MergeFunc
 
 // Sync forces a reconcile: push if dirty, then refresh. Backs `finador sync`.
 func (s *Syncer) Sync(ctx context.Context, merge MergeFunc) (warnings []string, err error) {
-	st, err := s.loadState()
+	st, unlock, err := s.lockState()
 	if err != nil {
 		return nil, err
 	}
+	defer unlock()
 
 	if s.localChanges(st) {
 		offline, perr := s.pushCopy(ctx, &st, "finador: sync", merge)

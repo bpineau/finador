@@ -89,7 +89,7 @@ func (b *Book) AddAccount(a *Account) error {
 // all case-insensitive. Alias tier deliberately outranks name so that
 // user-chosen short names always win.
 func (b *Book) Account(ref string) (*Account, error) {
-	return resolve(ref, "account", b.Accounts,
+	return resolve(ref, "account", b.Accounts, true,
 		func(a *Account) []string { return []string{string(a.ID)} },
 		func(a *Account) []string { return a.Aliases },
 		func(a *Account) []string { return []string{a.Name} },
@@ -131,7 +131,17 @@ func (b *Book) CheckAssetRefs(a *Asset) error {
 // Asset resolves a reference, trying tiers in order:
 // ID, ticker, ISIN, alias, then name - all case-insensitive.
 func (b *Book) Asset(ref string) (*Asset, error) {
-	return resolve(ref, "asset", b.Assets,
+	return b.asset(ref, true)
+}
+
+// AssetExact resolves a complete reference from an external data source.
+// Interactive input can use Asset to expand a unique prefix.
+func (b *Book) AssetExact(ref string) (*Asset, error) {
+	return b.asset(ref, false)
+}
+
+func (b *Book) asset(ref string, allowPrefix bool) (*Asset, error) {
+	return resolve(ref, "asset", b.Assets, allowPrefix,
 		func(a *Asset) []string { return []string{string(a.ID)} },
 		func(a *Asset) []string { return []string{a.Ticker} },
 		func(a *Asset) []string { return []string{a.ISIN} },
@@ -144,7 +154,7 @@ func (b *Book) Asset(ref string) (*Asset, error) {
 // any match; several matches on the same tier is an ambiguity. When every
 // exact tier fails, a unique case-insensitive PREFIX of any reference wins -
 // "add cw8" without remembering the full id.
-func resolve[T any](ref, what string, items []*T, tiers ...func(*T) []string) (*T, error) {
+func resolve[T any](ref, what string, items []*T, allowPrefix bool, tiers ...func(*T) []string) (*T, error) {
 	if ref == "" {
 		return nil, fmt.Errorf("%s (empty reference): %w", what, ErrNotFound)
 	}
@@ -161,6 +171,9 @@ func resolve[T any](ref, what string, items []*T, tiers ...func(*T) []string) (*
 		default:
 			return nil, fmt.Errorf("%s %q: %w", what, ref, ErrAmbiguous)
 		}
+	}
+	if !allowPrefix {
+		return nil, fmt.Errorf("%s %q: %w", what, ref, ErrNotFound)
 	}
 	// prefix tier: across ALL references combined
 	low := strings.ToLower(ref)

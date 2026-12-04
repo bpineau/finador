@@ -98,3 +98,19 @@ func TestSeriesWarningsAreDeduplicated(t *testing.T) {
 		seen[w] = true
 	}
 }
+
+func TestValueOnlyNeedsFXForTheCurrentCashBalance(t *testing.T) {
+	b := domain.NewBook()
+	account := addAccount(t, b, "Savings", domain.EUR)
+	addAccount(t, b, "Unused", domain.USD)
+	day := mustDate("2026-01-03")
+	b.Add(domain.Transaction{Account: account.ID, Date: day.AddDays(-2), Kind: domain.Statement,
+		Amount: domain.Money{Amount: dec("20"), Currency: domain.USD}})
+	b.Add(domain.Transaction{Account: account.ID, Date: day.AddDays(-1), Kind: domain.Statement, Amount: eur("75")})
+	b.Add(domain.Transaction{Account: account.ID, Date: day, Kind: domain.Deposit, Amount: eur("5")})
+	got, err := Value(b, Scope{Kind: All}, day, domain.EUR, fxStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approx(t, "cash", got.Gross, 80)
+}

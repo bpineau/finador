@@ -159,3 +159,128 @@ func TestCompactDropsDeadRecords(t *testing.T) {
 		t.Fatalf("compacted book differs: %+v", back.Book)
 	}
 }
+
+func TestConcurrentCreatesHaveOneWinner(t *testing.T) {
+	path := tmpPath(t)
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			_, err := Create(path, "pw")
+			results <- err
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if (a == nil) == (b == nil) {
+		t.Fatalf("want exactly one successful creation, got %v and %v", a, b)
+	}
+}
+
+func TestStaleFileCannotReplaceChangedOrRemovedLedger(t *testing.T) {
+	for _, op := range []string{"save", "compact"} {
+		for _, change := range []string{"delete", "replace with same size and mtime"} {
+			t.Run(op+"/"+change, func(t *testing.T) {
+				f, other := twoCopies(t, "pw")
+				// Compact reseals the other copy, giving a valid different log of the same size.
+				if err := other.Compact(); err != nil {
+					t.Fatal(err)
+				}
+				if change == "delete" {
+					if err := os.Remove(f.Path); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					info, err := os.Stat(f.Path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(other.Path, f.Path); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chtimes(f.Path, info.ModTime(), info.ModTime()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var err error
+				if op == "save" {
+					f.Book.Config["note"] = "stale"
+					err = f.Save()
+				} else {
+					err = f.Compact()
+				}
+				if !errors.Is(err, ErrConcurrent) {
+					t.Errorf("stale %s returned %v", op, err)
+				}
+			})
+		}
+	}
+}
+
+func TestSaveWithoutChangesPreservesLedgerAndBackup(t *testing.T) {
+	path := tmpPath(t)
+	f, err := Create(path, "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Book.Config["note"] = "saved"
+	if err := f.Save(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := os.ReadFile(path + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string][]byte{path: before, path + ".bak": backup} {
+		got, err := os.ReadFile(name)
+		if err != nil || string(got) != string(want) {
+			t.Errorf("no-op save changed %s (read error %v)", filepath.Base(name), err)
+		}
+	}
+}
+
+func TestCompactKeepsMarketCacheInMemory(t *testing.T) {
+	f, err := Create(tmpPath(t), "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	f.Book.Market.SpotAt = now
+	if err := f.Compact(); err != nil {
+		t.Fatal(err)
+	}
+	if !f.Book.Market.SpotAt.Equal(now) {
+		t.Error("compacting the ledger dropped its open market cache")
+	}
+}
+
+func TestConcurrentSidecarWritesInstallWholeFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "market.cache")
+	start := make(chan struct{})
+	done := make(chan error, 8)
+	for i := range cap(done) {
+		go func() {
+			payload := strings.Repeat(string(rune('a'+i)), 128*1024)
+			<-start
+			done <- atomicWrite(path, []byte(payload), false)
+		}()
+	}
+	close(start)
+	for range cap(done) {
+		if err := <-done; err != nil {
+			t.Errorf("concurrent atomic write: %v", err)
+		}
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || len(got) != 128*1024 || string(got) != strings.Repeat(string(got[0]), len(got)) {
+		t.Errorf("concurrent writes left a partial sidecar: size %d, error %v", len(got), err)
+	}
+}

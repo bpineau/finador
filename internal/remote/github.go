@@ -3,6 +3,7 @@ package remote
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -229,6 +230,15 @@ func (g *GitHubClient) getJSON(ctx context.Context, what, target, accept string)
 		return fetchResponse{}, fmt.Errorf("%s: decode response: %w", what, err)
 	}
 	return fr, nil
+}
+
+// gitBlobVersion computes GitHub's Git object ID for a file so legacy state
+// sidecars can verify their working copy without a network request.
+func gitBlobVersion(data []byte) Version {
+	h := sha1.New()
+	fmt.Fprintf(h, "blob %d\x00", len(data))
+	h.Write(data)
+	return Version(fmt.Sprintf("%x", h.Sum(nil)))
 }
 
 // pushRequest is the JSON body for the Contents PUT endpoint.

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"os"
 	"strings"
@@ -43,7 +44,7 @@ func sealRecords(t *testing.T, f *File, recs []record) {
 	f.Book = book
 	f.entries = entries
 	f.snap = snapshotOf(book)
-	f.disk, _ = stampOf(f.Path)
+	f.disk = sha256.Sum256(out)
 }
 
 func txRec(k recKind, id, ts, note string) record {
@@ -535,5 +536,31 @@ func TestCompactKeepsTsAndTombstones(t *testing.T) {
 		if tx.ID == "Y" {
 			t.Fatal("compaction forgot Y's delete: the stale copy resurrected it")
 		}
+	}
+}
+
+func TestMergeKeepsQuotesOnlyForMatchingInstruments(t *testing.T) {
+	local, other := twoCopies(t, "pw")
+	changed := domain.Asset{ID: "fund", Name: "Fund", Kind: domain.Security, Currency: domain.EUR, Ticker: "OLD"}
+	unchanged := domain.Asset{ID: "other", Name: "Other", Kind: domain.Security, Currency: domain.EUR, Ticker: "SAME"}
+	const earlier = "2026-06-13T10:00:00Z"
+	sealRecords(t, local, []record{
+		{K: kAsset, Ts: earlier, D: mustJSON(changed)},
+		{K: kAsset, Ts: earlier, D: mustJSON(unchanged)},
+	})
+	for _, a := range local.Book.Assets {
+		local.Book.Market.Price(a.ID).Quote = a.QuoteKey()
+	}
+	changed.Ticker = "NEW"
+	sealRecords(t, other, []record{{K: kAsset, Ts: "2026-06-13T11:00:00Z", D: mustJSON(changed)}})
+
+	if _, err := local.Merge(other, rejectResolve(t)); err != nil {
+		t.Fatal(err)
+	}
+	if local.Book.Market.Prices[changed.ID] != nil {
+		t.Error("merged asset kept prices from its former ticker")
+	}
+	if got := local.Book.Market.Prices[unchanged.ID]; got == nil || got.Quote != unchanged.QuoteKey() {
+		t.Error("merge discarded the unaffected asset's quote series")
 	}
 }

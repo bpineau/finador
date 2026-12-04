@@ -22,13 +22,17 @@ type Holding struct {
 // Holdings replays Buy/Sell up to asOf and returns the non-zero positions,
 // in first-seen ledger order.
 func Holdings(b *domain.Book, asOf domain.Date) []Holding {
+	return holdings(b, Sorted(b), asOf)
+}
+
+func holdings(b *domain.Book, ordered []*domain.Transaction, asOf domain.Date) []Holding {
 	type key struct {
 		acc   domain.AccountID
 		asset domain.AssetID
 	}
 	qty := map[key]decimal.Decimal{}
 	var order []key
-	for _, t := range Sorted(b) {
+	for _, t := range ordered {
 		if asOf.Before(t.Date) || t.Asset == "" {
 			continue
 		}
@@ -64,7 +68,7 @@ func Holdings(b *domain.Book, asOf domain.Date) []Holding {
 // Quantity replays the quantity of one asset inside one account at asOf.
 func Quantity(b *domain.Book, acc domain.AccountID, asset domain.AssetID, asOf domain.Date) decimal.Decimal {
 	q := decimal.Zero
-	for _, t := range Sorted(b) {
+	for _, t := range b.Transactions {
 		if asOf.Before(t.Date) || t.Account != acc || t.Asset != asset {
 			continue
 		}
@@ -83,10 +87,26 @@ func Quantity(b *domain.Book, acc domain.AccountID, asset domain.AssetID, asOf d
 
 // Sorted returns the ledger in replay order: (date, id).
 func Sorted(b *domain.Book) []*domain.Transaction {
+	return sorted(b, false)
+}
+
+// ClosingOrder returns movements before closing statements on the same day.
+// Within each group, IDs keep the replay order for trades and repeated statements.
+func ClosingOrder(b *domain.Book) []*domain.Transaction {
+	return sorted(b, true)
+}
+
+func sorted(b *domain.Book, statementsLast bool) []*domain.Transaction {
 	txs := slices.Clone(b.Transactions)
 	slices.SortStableFunc(txs, func(x, y *domain.Transaction) int {
 		if c := x.Date.Time().Compare(y.Date.Time()); c != 0 {
 			return c
+		}
+		if statementsLast && (x.Kind == domain.Statement) != (y.Kind == domain.Statement) {
+			if x.Kind == domain.Statement {
+				return 1
+			}
+			return -1
 		}
 		switch {
 		case x.ID < y.ID:

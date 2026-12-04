@@ -791,3 +791,79 @@ Financial Instrument Information,Data,Stocks,CW8,AMUNDI MSCI WORLD UCITS ETF,876
 		t.Fatalf("%d transactions, want 2 (the hand entry and the second trade)", n)
 	}
 }
+
+func TestImportUsesExactInstrumentReferences(t *testing.T) {
+	const header = "Trades,Header,Asset Category,Currency,Symbol,Date,Quantity,Proceeds\n"
+	const line = "Trades,Data,Stocks,USD,V,2026-03-01,2,-80\n"
+	for _, create := range []bool{false, true} {
+		b := book(t) // already holds VT
+		_, err := Import(b, strings.NewReader(header+line), Options{Account: "CTO Meridia", CreateMissing: create})
+		if !create {
+			if err == nil || len(b.Transactions) != 0 {
+				t.Fatalf("undeclared V matched VT: transactions=%v error=%v", b.Transactions, err)
+			}
+			continue
+		}
+		if err != nil || len(b.Transactions) != 1 || b.Transactions[0].Asset != "v" {
+			t.Fatalf("expected a separate V holding, transactions=%v error=%v", b.Transactions, err)
+		}
+	}
+}
+
+func TestImportRejectsConflictingInstrumentIdentity(t *testing.T) {
+	const src = "Trades,Header,Asset Category,Currency,Symbol,Date,Quantity,Proceeds\n" +
+		"Trades,Data,Stocks,USD,VT,2026-03-01,2,-80\n" +
+		"Dividends,Header,Currency,Date,Description,Amount\n" +
+		"Dividends,Data,USD,2026-03-02,VT(US0000000001) Cash Dividend,3\n"
+	b := book(t)
+	if _, err := Import(b, strings.NewReader(src), Options{Account: "CTO Meridia"}); err == nil || len(b.Transactions) != 0 {
+		t.Errorf("conflicting ISIN accepted, error=%v, records=%d", err, len(b.Transactions))
+	}
+}
+
+func TestMissingTradeDataDoesNotCreateAnAssetOrAZeroCostPosition(t *testing.T) {
+	const header = "Trades,Header,Asset Category,Currency,Symbol,Date,Quantity,Proceeds,T. Price\n"
+	const good = "Trades,Data,Stocks,USD,SYNTH,2026-03-01,2,-80,40\n"
+	for _, incomplete := range []string{",", "1,,"} {
+		b := book(t)
+		before := len(b.Assets)
+		input := header + good + "Trades,Data,Stocks,USD,SYNTH,2026-03-02," + incomplete + "\n"
+		_, err := Import(b, strings.NewReader(input), Options{Account: "CTO Meridia", CreateMissing: true})
+		if err == nil || len(b.Transactions) != 0 || len(b.Assets) != before {
+			t.Errorf("incomplete trade %q: error=%v transactions=%d assets=%d", incomplete, err, len(b.Transactions), len(b.Assets))
+		}
+	}
+}
+
+func TestFundingRowsNeedAnAmountOnlyInsideTheImportWindow(t *testing.T) {
+	const header = "Deposits & Withdrawals,Header,Currency,Date,Description,Amount\n"
+	before, _ := domain.ParseDate("2026-03-01")
+	for _, tc := range []struct {
+		row       string
+		wantError bool
+	}{
+		{"EUR,2026-03-01,Transfer,", true},
+		{",2026-03-01,Transfer,50", true},
+		{"EUR,2026-02-01,Transfer,not available", false},
+	} {
+		src := header + "Deposits & Withdrawals,Data," + tc.row + "\n"
+		got, err := Import(book(t), strings.NewReader(src), Options{Account: "CTO Meridia", Since: before})
+		if (err != nil) != tc.wantError || (!tc.wantError && got.BeforeSince != 1) {
+			t.Errorf("%s: before=%d error=%v", tc.row, got.BeforeSince, err)
+		}
+	}
+}
+
+func TestTradeRejectsContradictoryInstrumentIDs(t *testing.T) {
+	const header = "Trades,Header,Asset Category,Currency,Symbol,Date,Quantity,Proceeds,ISIN\n"
+	const line = "Trades,Data,Stocks,USD,VT,2026-03-01,2,-80,"
+	const instruments = "Financial Instrument Information,Header,Symbol,ISIN,Description\n" +
+		"Financial Instrument Information,Data,VT,US0000000001,First Fund\n" +
+		"Financial Instrument Information,Data,VT,US9220427424,Second Fund\n"
+	for _, source := range []string{header + line + "US0000000001\n", header + line + "\n" + instruments} {
+		b := book(t)
+		if _, err := Import(b, strings.NewReader(source), Options{Account: "CTO Meridia"}); err == nil || len(b.Transactions) != 0 {
+			t.Errorf("conflicting identifier accepted, error=%v records=%d", err, len(b.Transactions))
+		}
+	}
+}
