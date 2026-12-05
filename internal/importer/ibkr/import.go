@@ -502,6 +502,13 @@ func (im *importer) withholding(r row) error {
 		return nil
 	}
 	symbol, isin := describedInstrument(description)
+	if isin == "" && strings.Contains(strings.ToLower(description), "interest") {
+		// "Withholding @ 20% on Credit Interest for Jun-2026": the tax on
+		// cash interest, which names no security. Interest itself is not
+		// mapped (sectionsWithMoney), so its tax is counted the same way.
+		im.ignore("Withholding Tax: on interest")
+		return nil
+	}
 	asset, err := im.asset(symbol, isin, ccy)
 	if err != nil {
 		return err

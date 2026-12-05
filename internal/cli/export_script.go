@@ -14,22 +14,24 @@ import (
 
 // writeScript dumps the book as a replayable shell script of finador commands:
 // init of the destination named as its argument, accounts, assets, config,
-// then every ledger record in replay order, labels last. It rebuilds an
-// equivalent portfolio (entry IDs and import hashes are regenerated, so
-// the copy does not merge/sync as the same lineage - it is a rebuild recipe,
-// not a backup; the encrypted file itself is the backup).
+// then every ledger record (same-day statements after the trades), labels
+// last. It rebuilds an equivalent portfolio (entry IDs and import hashes are
+// regenerated, so the copy does not merge/sync as the same lineage - it is a
+// rebuild recipe, not a backup; the encrypted file itself is the backup).
 func writeScript(w io.Writer, b *domain.Book) error {
 	var s strings.Builder
 	// Every command names the NEW file: a bare `finador` would write to the
 	// default ledger, the very one this dump came from. `set -eu` stops at
 	// the first error, so an existing destination (init refuses it) or a
 	// refused command never leaves a half-applied rebuild.
+	// --offline: `asset add` online would let Yahoo rewrite the name, ticker or
+	// currency the dump states, so the copy would drift from the original.
 	s.WriteString("#!/bin/sh\n")
 	s.WriteString("# finador portfolio dump - rebuild it into a NEW file:\n")
 	s.WriteString("#   sh this-file.sh new.fin\n")
 	s.WriteString("set -eu\n")
 	s.WriteString("db=${1:?usage: sh this-file.sh new.fin}\n")
-	s.WriteString("fin() { finador --db \"$db\" \"$@\"; }\n")
+	s.WriteString("fin() { finador --offline --db \"$db\" \"$@\"; }\n")
 	s.WriteString("fin init\n")
 
 	for _, acc := range b.Accounts {

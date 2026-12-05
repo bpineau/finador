@@ -652,7 +652,7 @@ sh dump.sh rebuilt.fin             # rebuilds into a NEW file, never the one dum
 `--script` dumps the whole book as a shell script of finador commands that
 rebuilds it (accounts, assets, config, every transaction, labels): a readable,
 diffable rebuild recipe. Its one argument is the file to create: every command
-writes there (`--db`), `init` refuses an existing file, and the script stops at
+writes there (`--db`), runs offline (the dumped names, tickers and currencies are kept as they are), `init` refuses an existing file, and the script stops at
 the first error. Names and notes are single-quoted, never interpreted. Entry ids
 are regenerated on replay, so the copy is a new lineage - the encrypted file
 itself remains the real backup.
@@ -884,7 +884,8 @@ finador import --format ibkr --account "CTO Meridia" ActivityStatement.csv
   commission, a sell brings in proceeds minus commission. That is what keeps
   a position's cost basis - and so its taxable gain - right.
 - Withholding tax becomes a `fee` on the taxed security, next to the gross
-  dividend.
+  dividend. Tax withheld on cash interest names no security: like the
+  interest itself, it is counted under "not imported".
 - Securities are matched by **ISIN first**, then by an exact book reference
   for the broker symbol (including an alias). A conflicting ISIN stops the import. Symbols your book
   does not declare abort the import, listed by name, so you can

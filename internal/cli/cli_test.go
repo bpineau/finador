@@ -1468,7 +1468,7 @@ func TestExportScriptRoundTrip(t *testing.T) {
 	script := run(t, db1, "export", "--script")
 
 	db2 := filepath.Join(t.TempDir(), "rebuilt.fin")
-	if !strings.Contains(script, "set -eu\n") || !strings.Contains(script, `fin() { finador --db "$db" "$@"; }`) {
+	if !strings.Contains(script, "set -eu\n") || !strings.Contains(script, `fin() { finador --offline --db "$db" "$@"; }`) {
 		t.Fatalf("the script does not pin its destination:\n%s", script)
 	}
 	for line := range strings.SplitSeq(script, "\n") {

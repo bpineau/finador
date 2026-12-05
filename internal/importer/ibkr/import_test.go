@@ -867,3 +867,19 @@ func TestTradeRejectsContradictoryInstrumentIDs(t *testing.T) {
 		}
 	}
 }
+
+// Interest is not mapped, so the tax withheld on it is not either: it names
+// no security, and its first word must never be read as a symbol.
+func TestWithholdingOnInterestIsCountedNotBooked(t *testing.T) {
+	const src = "Withholding Tax,Header,Currency,Date,Description,Amount,Code\n" +
+		"Withholding Tax,Data,EUR,2026-07-07,Withholding @ 20% on Credit Interest for Jun-2026,-25.52,\n" +
+		"Withholding Tax,Data,Total,,,-25.52,\n"
+	b := book(t)
+	res, err := Import(b, strings.NewReader(src), Options{Account: "CTO Meridia"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Transactions) != 0 || res.Ignored["Withholding Tax: on interest"] != 1 {
+		t.Errorf("records=%d ignored=%v", len(b.Transactions), res.Ignored)
+	}
+}
