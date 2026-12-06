@@ -135,7 +135,7 @@ func EnvelopeScope(s Scope, acc *domain.Account) Scope {
 	switch s.Kind {
 	case All, ByAccount:
 		return out
-	case ByGroup:
+	case ByGroup, ByAccountGroup:
 		out.Kind, out.Group = ByAccountGroup, s.Group
 		return out
 	case ByAsset:

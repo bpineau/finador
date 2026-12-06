@@ -157,6 +157,16 @@ func TestEnvelopeScope(t *testing.T) {
 		t.Error("EnvelopeScope(ByGroup) must reject other groups and cash")
 	}
 
+	// Account-group intersection stays narrowed to that group, without cash.
+	inter := IntersectScope(pea, "actions")
+	s = EnvelopeScope(inter, pea)
+	if s.Kind != ByAccountGroup || s.Group != "actions" {
+		t.Fatalf("EnvelopeScope(ByAccountGroup) = %+v, want ByAccountGroup/actions", s)
+	}
+	if !s.HasAsset(pea, cw8) || s.HasAsset(pea, maison) || s.HasCash(pea) {
+		t.Error("EnvelopeScope(ByAccountGroup) must keep only the group's assets in the account")
+	}
+
 	// Excluded assets carry through.
 	all.Excluded = map[domain.AssetID]bool{"cw8": true}
 	if EnvelopeScope(all, pea).HasAsset(pea, cw8) {

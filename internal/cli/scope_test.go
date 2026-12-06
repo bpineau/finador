@@ -162,6 +162,55 @@ func TestScopeAccountErrors(t *testing.T) {
 	}
 }
 
+// TestScopeAccountGroupTreeKeepsGroupNarrowing verifies that tree views of an
+// envelope-group intersection do not leak the envelope's cash or other groups
+// back into the envelope row's net value or returns.
+func TestScopeAccountGroupTreeKeepsGroupNarrowing(t *testing.T) {
+	t.Setenv("FINADOR_CACHE_DIR", t.TempDir())
+	db := newDB(t)
+	run(t, db, "account", "add", "CTO Meridia", "--tax", "value:20%")
+	run(t, db, "asset", "add", "EQ1", "--group", "equities/world")
+	run(t, db, "asset", "add", "BD1", "--group", "bonds/gov")
+	run(t, db, "asset", "buy", "EQ1", "10", "1000", "2026-01-01", "--account", "CTO Meridia")
+	run(t, db, "asset", "set", "EQ1", "1100", "--at", "2026-01-10", "--account", "CTO Meridia")
+	run(t, db, "asset", "buy", "BD1", "10", "5000", "2026-01-01", "--account", "CTO Meridia")
+	run(t, db, "cash", "set", "CTO Meridia", "10000", "--at", "2026-01-01")
+
+	perfOut := run(t, db, "perf", "--account", "CTO Meridia", "equities", "--tree", "--to", "2026-01-10")
+	// The envelope row must match the equities subset (gross 1100, net 880, 1d +10.00%),
+	// never the whole account (gross 16100, net 12880, 1d +0.62%).
+	var envLine string
+	for _, line := range strings.Split(perfOut, "\n") {
+		if strings.HasPrefix(line, "CTO Meridia  ") {
+			envLine = line
+			break
+		}
+	}
+	if envLine == "" {
+		t.Fatalf("envelope line missing from perf --tree:\n%s", perfOut)
+	}
+	for _, want := range []string{"+10.00%", "1100", "880"} {
+		if !strings.Contains(envLine, want) {
+			t.Errorf("perf --tree envelope line %q missing %q:\n%s", envLine, want, perfOut)
+		}
+	}
+	if strings.Contains(envLine, "12880") {
+		t.Errorf("perf --tree envelope line leaked full-account net:\n%s", perfOut)
+	}
+
+	valOut := run(t, db, "value", "--account", "CTO Meridia", "equities", "--tree", "--at", "2026-01-10")
+	for _, want := range []string{"CTO Meridia", "EQ1", "1100", "880"} {
+		if !strings.Contains(valOut, want) {
+			t.Errorf("value --tree output missing %q:\n%s", want, valOut)
+		}
+	}
+	for _, avoid := range []string{"BD1", "cash", "12880"} {
+		if strings.Contains(valOut, avoid) {
+			t.Errorf("value --tree output should not contain %q:\n%s", avoid, valOut)
+		}
+	}
+}
+
 // TestNarrowedScopeSaysTheEnvelopeTaxIsNotDefined: an envelope's latent tax
 // is a property of the WHOLE envelope, so --exclude and --asset cannot report
 // it - they take positions out of the value and nothing out of the
