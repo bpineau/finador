@@ -1,4 +1,5 @@
 bin/
+scratch/
 *.fin
 *.fin.bak
 *.fin.tmp
