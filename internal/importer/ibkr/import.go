@@ -438,7 +438,10 @@ func (im *importer) trade(r row) error {
 	if qty.IsNegative() {
 		kind, sign = domain.Sell, decimal.NewFromInt(-1)
 	}
-	amount := proceeds.Abs().Add(commission.Abs().Mul(sign))
+	// IBKR reports fees as negative Comm/Fee and liquidity rebates as positive:
+	// subtracting sign*commission adds fees (and subtracts rebates) on a buy,
+	// and subtracts fees (and adds rebates) on a sell.
+	amount := proceeds.Abs().Sub(commission.Mul(sign))
 	if amount.IsNegative() {
 		return fmt.Errorf("commission %s exceeds proceeds %s", commission, proceeds)
 	}
@@ -454,11 +457,18 @@ func (im *importer) trade(r row) error {
 	}
 	note := "IBKR trade"
 	if !commission.IsZero() {
-		verb := "incl."
-		if kind == domain.Sell {
-			verb = "net of"
+		label, verb := "commission", "incl."
+		if commission.IsPositive() {
+			label, verb = "rebate", "net of"
 		}
-		note = fmt.Sprintf("IBKR trade, %s %s %s commission", verb, commission.Abs(), ccy)
+		if kind == domain.Sell {
+			if commission.IsPositive() {
+				verb = "incl."
+			} else {
+				verb = "net of"
+			}
+		}
+		note = fmt.Sprintf("IBKR trade, %s %s %s %s", verb, commission.Abs(), ccy, label)
 	}
 	im.add(r, domain.Transaction{
 		Date: date, Account: im.acc.ID, Asset: asset.ID, Kind: kind,

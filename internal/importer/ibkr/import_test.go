@@ -883,3 +883,54 @@ func TestWithholdingOnInterestIsCountedNotBooked(t *testing.T) {
 		t.Errorf("records=%d ignored=%v", len(b.Transactions), res.Ignored)
 	}
 }
+
+// Positive Comm/Fee is a liquidity rebate paid by IBKR: it reduces a buy's cost
+// and increases a sell's net proceeds, while leaving the content fingerprint
+// (which hashes proceeds, not amount) unchanged.
+func TestTradeLiquidityRebateSignAndStableHash(t *testing.T) {
+	const header = "Trades,Header,DataDiscriminator,Asset Category,Currency,Symbol,Date/Time,Quantity,T. Price,Proceeds,Comm/Fee,Code\n"
+	const rebateCSV = header +
+		"Trades,Data,Order,Stocks,EUR,CW8,\"2026-01-20, 09:12:00\",10,450,-4500,1.5,O\n" +
+		"Trades,Data,Order,Stocks,EUR,CW8,\"2026-01-21, 10:00:00\",-5,460,2300,0.8,C\n" +
+		"Trades,Data,Order,Stocks,USD,VT,\"2026-01-22, 11:00:00\",4,100,,1.2,O\n"
+	b := book(t)
+	res, err := Import(b, strings.NewReader(rebateCSV), Options{Account: "CTO Meridia"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Added != 3 {
+		t.Fatalf("added=%d, want 3", res.Added)
+	}
+
+	buy := find(t, b, func(tx *domain.Transaction) bool { return tx.Kind == domain.Buy && tx.Asset == "cw8" })
+	if got := buy.Amount.Amount.String(); got != "4498.5" {
+		t.Errorf("buy with rebate = %s, want 4498.5", got)
+	}
+	if buy.Note != "IBKR trade, net of 1.5 EUR rebate" {
+		t.Errorf("buy rebate note = %q", buy.Note)
+	}
+
+	sell := find(t, b, func(tx *domain.Transaction) bool { return tx.Kind == domain.Sell && tx.Asset == "cw8" })
+	if got := sell.Amount.Amount.String(); got != "2300.8" {
+		t.Errorf("sell with rebate = %s, want 2300.8", got)
+	}
+	if sell.Note != "IBKR trade, incl. 0.8 EUR rebate" {
+		t.Errorf("sell rebate note = %q", sell.Note)
+	}
+
+	buyFromPrice := find(t, b, func(tx *domain.Transaction) bool { return tx.Kind == domain.Buy && tx.Asset == "vt" })
+	if got := buyFromPrice.Amount.Amount.String(); got != "398.8" {
+		t.Errorf("buy from T. Price with rebate = %s, want 398.8", got)
+	}
+
+	// Changing only Comm/Fee does not move the fingerprint (it hashes proceeds).
+	const feeCSV = header +
+		"Trades,Data,Order,Stocks,EUR,CW8,\"2026-01-20, 09:12:00\",10,450,-4500,-1.5,O\n"
+	bFee := book(t)
+	if _, err := Import(bFee, strings.NewReader(feeCSV), Options{Account: "CTO Meridia"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := bFee.Transactions[0].ImportHash; got != buy.ImportHash {
+		t.Errorf("importHash moved with commission sign: %q vs %q", got, buy.ImportHash)
+	}
+}
