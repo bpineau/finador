@@ -250,27 +250,21 @@ func printValuation(cmd *cobra.Command, scope portfolio.Scope, date domain.Date,
 	}
 }
 
-// ensureDisplayFX fetches the display currency's FX series when the cache
-// lacks it - the regular refresh only covers currencies the book uses.
+// ensureDisplayFX fetches or refreshes the display currency's FX series when
+// it has not been fetched today - an ad-hoc --ccy override may not be in the
+// book's regular refresh set.
 func ensureDisplayFX(cmd *cobra.Command, a *app, f *store.File, display domain.Currency) {
 	if a.offline || display == domain.USD {
 		return
 	}
-	if _, ok := f.Book.Market.FXSeries(display).Last(); ok {
-		return
-	}
-	data, err := a.marketSource().Daily(cmd.Context(), market.Ref{Symbol: string(display) + "USD=X"}, domain.Today().AddDays(-30))
+	fetched, err := market.RefreshFX(cmd.Context(), f.Book, a.marketSource(), display, false)
 	if err != nil {
 		fmt.Fprintln(cmd.ErrOrStderr(), "warning:", err)
 		return
 	}
-	if data.Currency != "" && data.Currency != domain.USD {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %sUSD=X quotes in %s but USD expected: quotes ignored\n", display, data.Currency)
+	if !fetched {
 		return
 	}
-	s := f.Book.Market.FXSeries(display)
-	s.Merge(data.Closes)
-	s.FetchedAt = domain.Today()
 	if err := f.SaveCache(); err != nil {
 		fmt.Fprintln(cmd.ErrOrStderr(), "warning: cache not saved:", err)
 	}

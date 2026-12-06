@@ -239,12 +239,13 @@ cmd/finador → cli ─┬→ store ──→ domain
   (`perf.CloseAnchor`), or "1d" measures FX drift against a stale close.
 - Quote series must stay in the asset's declared currency: refresh drops
   off-currency answers instead of merging them (`market/refresh.go`).
-- **A currency reaches the book three ways**: an account, an asset, and a
-  RECORD (a fee in JPY, a deposit in CHF). `market.neededCurrencies` must
-  collect all three, and the FX series is back-filled to a week before the
-  oldest record (`fxHistoryFloor` + the `HistFrom` guard), because a rate is
-  needed at the record's own DATE. A missing rate refuses the total in
-  `Value()` and counts as 0 in `Series()`, both naming the record (D43).
+- **A currency reaches the book four ways**: an account, an asset, a
+  RECORD (a fee in JPY, a deposit in CHF) and the configured display currency.
+  `market.neededCurrencies` must collect all four, and the FX series is
+  back-filled to a week before the oldest record (`fxHistoryFloor` + the
+  `HistFrom` guard), because a rate is needed at the record's own DATE. A
+  missing rate refuses the total in `Value()` and counts as 0 in `Series()`,
+  both naming the record (D43).
 - **The flow convention is pofo's, never re-derived here** (D54). `perf` hands
   `metrics.TWR`/`FlowReturns`/`FlowIndex`/`Report` the RAW values and the
   REAL flows: pofo nets a day's flows, books money in at the start of the day

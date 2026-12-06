@@ -125,32 +125,47 @@ func Refresh(ctx context.Context, b *domain.Book, src Source, force bool) Summar
 	}
 
 	for _, ccy := range neededCurrencies(b) {
-		series := b.Market.FXSeries(ccy)
-		if !force && !series.FetchedAt.Before(today) {
-			continue
-		}
-		from := fxFetchFrom(b, series)
-		symbol := string(ccy) + "USD=X"
-		data, err := src.Daily(ctx, Ref{Symbol: symbol, Currency: domain.USD}, from)
+		fetched, err := RefreshFX(ctx, b, src, ccy, force)
 		if err != nil {
-			sum.Warnings = append(sum.Warnings, fmt.Sprintf("%s: %v", symbol, err))
+			sum.Warnings = append(sum.Warnings, err.Error())
 			continue
 		}
-		// FX series hold the USD value of one unit: a cross served in any
-		// other currency would corrupt every conversion.
-		if data.Currency != "" && data.Currency != domain.USD {
-			sum.Warnings = append(sum.Warnings, fmt.Sprintf(
-				"%s quotes in %s but USD expected: quotes ignored", symbol, data.Currency))
-			continue
+		if fetched {
+			sum.Fetched = append(sum.Fetched, "fx "+string(ccy))
 		}
-		series.Merge(data.Closes)
-		series.FetchedAt = today
-		if series.HistFrom.IsZero() || from.Before(series.HistFrom) {
-			series.HistFrom = from // remember how deep we have fetched
-		}
-		sum.Fetched = append(sum.Fetched, "fx "+string(ccy))
 	}
 	return sum
+}
+
+// RefreshFX updates the USD-pivot FX series for one currency when force is set
+// or it has not been fetched today, back-filling down to fxHistoryFloor once
+// and refreshing incrementally thereafter. It reports whether the cache changed.
+func RefreshFX(ctx context.Context, b *domain.Book, src Source, ccy domain.Currency, force bool) (bool, error) {
+	if ccy == "" || ccy == domain.USD {
+		return false, nil
+	}
+	today := domain.Today()
+	series := b.Market.FXSeries(ccy)
+	if !force && !series.FetchedAt.Before(today) {
+		return false, nil
+	}
+	from := fxFetchFrom(b, series)
+	symbol := string(ccy) + "USD=X"
+	data, err := src.Daily(ctx, Ref{Symbol: symbol, Currency: domain.USD}, from)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", symbol, err)
+	}
+	// FX series hold the USD value of one unit: a cross served in any
+	// other currency would corrupt every conversion.
+	if data.Currency != "" && data.Currency != domain.USD {
+		return false, fmt.Errorf("%s quotes in %s but USD expected: quotes ignored", symbol, data.Currency)
+	}
+	series.Merge(data.Closes)
+	series.FetchedAt = today
+	if series.HistFrom.IsZero() || from.Before(series.HistFrom) {
+		series.HistFrom = from // remember how deep we have fetched
+	}
+	return true, nil
 }
 
 // restatedTolerance is how far a re-served close may sit from the cached one
@@ -562,16 +577,15 @@ func firstTxDate(b *domain.Book, match func(*domain.Transaction) bool) (domain.D
 // neededCurrencies lists every currency the book uses except the USD pivot,
 // sorted for determinism.
 //
-// A currency reaches the book three ways, and all three need a rate: an
-// account is denominated in one, an asset quotes in one, and a RECORD may be
-// written in a fourth - a fee charged in JPY, a deposit made in CHF, a
-// dividend paid in USD on a EUR line, a statement declaring a balance. Listing
-// only the first two left those amounts with no rate to cross at, which the
-// valuation could only refuse or count as zero. A lagged fund's proxy adds
-// one more: its quote currency, crossed into the fund's at every estimated
-// day (portfolio.Prices).
+// A currency reaches the book four ways, and all of them need a rate: an
+// account is denominated in one, an asset quotes in one, a RECORD may be
+// written in another - a fee charged in JPY, a deposit made in CHF, a
+// dividend paid in USD on a EUR line, a statement declaring a balance - and
+// the book's configured display currency may be a currency no record carries.
+// A lagged fund's proxy adds one more: its quote currency, crossed into the
+// fund's at every estimated day (portfolio.Prices).
 func neededCurrencies(b *domain.Book) []domain.Currency {
-	set := map[domain.Currency]bool{}
+	set := map[domain.Currency]bool{b.DisplayCurrency(): true}
 	for _, acc := range b.Accounts {
 		set[acc.Currency] = true
 	}

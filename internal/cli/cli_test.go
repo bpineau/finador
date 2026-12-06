@@ -12,6 +12,7 @@ import (
 	"finador/internal/cli"
 	"finador/internal/domain"
 	"finador/internal/market"
+	"finador/internal/store"
 )
 
 // tryRun runs finador against db, password supplied via the environment,
@@ -610,6 +611,25 @@ func TestValueDisplayFXMissing(t *testing.T) {
 	// 10600 EUR × 1.10/1.25 = 9328.00 GBP
 	if !strings.Contains(out, "9328.00 GBP") {
 		t.Errorf("value --ccy GBP: %q", out)
+	}
+
+	// Mark the cached GBP series stale (fetched yesterday with an old rate):
+	// ensureDisplayFX must refresh it instead of freezing at the first fetch.
+	f, err := store.Open(db, "secret-de-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gbp := f.Book.Market.FXSeries("GBP")
+	gbp.Points = []domain.PricePoint{{Date: mustCLIDate(t, "2026-01-01"), Close: 1.00}}
+	gbp.FetchedAt = domain.Today().AddDays(-1)
+	gbp.HistFrom = mustCLIDate(t, "2026-01-01")
+	if err := f.SaveCache(); err != nil {
+		t.Fatal(err)
+	}
+
+	out = runNet(t, db, "value", "--ccy", "GBP", "--at", "2026-06-05")
+	if !strings.Contains(out, "9328.00 GBP") {
+		t.Errorf("value --ccy GBP after stale cache: %q", out)
 	}
 }
 

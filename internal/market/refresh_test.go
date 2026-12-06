@@ -968,6 +968,51 @@ func TestNeededCurrenciesIncludeTransactionCurrencies(t *testing.T) {
 	}
 }
 
+// The configured display currency may appear on no account, asset or record;
+// Refresh must still cover it so its rate stays current, and RefreshFX must
+// refresh an ad-hoc display currency incrementally on later days.
+func TestDisplayCurrencyFXIsRefreshed(t *testing.T) {
+	b := bookWithTrade(t) // EUR account, EUR asset
+	b.Config["currency"] = "GBP"
+
+	if got := neededCurrencies(b); !slices.Contains(got, "GBP") {
+		t.Fatalf("neededCurrencies = %v, missing configured display currency GBP", got)
+	}
+
+	// Simulate an ad-hoc CHF display currency fetched yesterday: RefreshFX
+	// must fetch incrementally from its last cached point rather than freezing.
+	yesterday := domain.Today().AddDays(-1)
+	floor := fxHistoryFloor(b)
+	chf := b.Market.FXSeries("CHF")
+	chf.Merge([]domain.PricePoint{{Date: yesterday, Close: 1.12}})
+	chf.FetchedAt = yesterday
+	chf.HistFrom = floor
+
+	src := &fakeSource{daily: map[string]DailyData{
+		"CHFUSD=X": {Currency: domain.USD, Closes: []domain.PricePoint{
+			{Date: yesterday, Close: 1.12},
+			{Date: domain.Today(), Close: 1.15},
+		}},
+	}}
+	fetched, err := RefreshFX(context.Background(), b, src, "CHF", false)
+	if err != nil || !fetched {
+		t.Fatalf("RefreshFX(stale CHF) = %v, %v; want true, nil", fetched, err)
+	}
+	if got, _, ok := chf.At(domain.Today()); !ok || got != 1.15 {
+		t.Errorf("today CHF rate = %v (%v), want 1.15", got, ok)
+	}
+	if want := "DAILY CHFUSD=X " + yesterday.String(); !contains(src.calls, want) {
+		t.Errorf("calls = %v, want incremental fetch %q", src.calls, want)
+	}
+
+	// Second call on the same day is a no-op.
+	src.calls = nil
+	fetched, err = RefreshFX(context.Background(), b, src, "CHF", false)
+	if err != nil || fetched || len(src.calls) != 0 {
+		t.Errorf("fresh RefreshFX = (%v, %v, calls=%v), want no-op", fetched, err, src.calls)
+	}
+}
+
 // The rate is needed AT THE DATE the record carries, so a currency seen only
 // on an old transaction must be fetched from before that transaction - and a
 // series already fetched shallow must be deepened when an older record
