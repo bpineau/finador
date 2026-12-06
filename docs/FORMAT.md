@@ -342,10 +342,11 @@ What this does and does not promise:
   the only identity test is byte equality.
 
 A writer may exceptionally use another scheme when determinism is the point: the
-reference CSV importer gives an auto-created asset the lowercase slug of its
-imported reference (e.g. ticker `CW8.PA` → id `cw8-pa`), so the same import run
-on two machines converges on **one** asset instead of two random ids that merge
-would keep as duplicates. Random `NewID` remains the default everywhere else.
+reference CSV importer and the IBKR importer (`--create-missing`) give an
+auto-created asset the lowercase slug of its imported reference (e.g. ticker
+`CW8.PA` → id `cw8-pa`), so the same import run on two machines converges on
+**one** asset instead of two random ids that merge would keep as duplicates.
+Random `NewID` remains the default everywhere else.
 
 References (a transaction's `account` / `asset`) store the **id**. Display resolves
 id → human name; input accepts a name, alias, ticker, ISIN or **id prefix**. That
@@ -683,15 +684,20 @@ file:
 ```json
 {
   "prices":    {"<asset-id>": {"points":[{"d":"2024-01-20","c":450.0}], "fetchedAt":"2024-01-21",
-                              "quote":"CW8.PA|LU1681043599|EUR"}},
-  "fx":        {"USD":        {"points":[{"d":"…","c":1.08}],            "fetchedAt":"…"}},
+                              "histFrom":"2014-01-21", "quote":"CW8.PA|LU1681043599|EUR"}},
+  "fx":        {"USD":        {"points":[{"d":"…","c":1.08}],            "fetchedAt":"…", "histFrom":"…"}},
   "dividends": {"<asset-id>": [{"exDate":"2024-03-10","amount":1.25}]},
   "spotAt":    "2024-01-21T16:14:00+01:00",
   "proxies":   {"<asset-id>": {"symbol":"URTH", "ccy":"USD", "onOpen":false,
-                                "closes": {"points":[…], "fetchedAt":"…"},
-                                "opens":  {"points":[{"d":"…","c":0.98}], "fetchedAt":"…"}}}
+                                "closes": {"points":[…], "fetchedAt":"…", "histFrom":"…"},
+                                "opens":  {"points":[{"d":"…","c":0.98}], "fetchedAt":"…", "histFrom":"…"}}}
 }
 ```
+
+`histFrom` (optional) records the earliest date a series has ever been requested
+from (not the earliest point returned, since a young instrument starts later).
+It lets incremental refreshes back-fill deep history once without re-fetching it
+on every run.
 
 `quote` (optional) names the instrument a price series was fetched for:
 `ticker|isin|currency` of the asset at fetch time. When the asset's current
