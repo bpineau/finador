@@ -1,6 +1,7 @@
 package market
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,24 +29,35 @@ type Summary struct {
 	Actions []string
 }
 
+// AssetLabel names a security in reports, warnings and notes: its ticker when
+// set, else its ISIN, else its display name.
+func AssetLabel(a *domain.Asset) string {
+	return cmp.Or(a.Ticker, a.ISIN, a.Name)
+}
+
+func quotable(a *domain.Asset) bool {
+	return a.Kind == domain.Security && (a.Ticker != "" || a.ISIN != "")
+}
+
 // Refresh updates the market cache for everything the book needs: one price
-// series per security with a ticker, one FX series per currency in use.
+// series per security with a ticker or ISIN, one FX series per currency in use.
 // Series already fetched today are skipped unless force.
 func Refresh(ctx context.Context, b *domain.Book, src Source, force bool) Summary {
 	var sum Summary
 	today := domain.Today()
 
 	for _, asset := range b.Assets {
-		if asset.Kind != domain.Security || asset.Ticker == "" {
+		if !quotable(asset) {
 			continue
 		}
+		label := AssetLabel(asset)
 		// A series fetched for another instrument (the ticker, ISIN or currency
 		// was edited, maybe on another device) holds numbers that are not this
 		// asset's, possibly in another currency: drop them and fetch afresh.
 		key := asset.QuoteKey()
 		if b.Market.DropMismatchedQuotes(asset) {
 			sum.Warnings = append(sum.Warnings, fmt.Sprintf(
-				"%s: ticker, ISIN or currency changed - cached quotes dropped, history fetched again", asset.Ticker))
+				"%s: ticker, ISIN or currency changed - cached quotes dropped, history fetched again", label))
 		}
 		series := b.Market.Price(asset.ID)
 		if !force && !series.FetchedAt.Before(today) {
@@ -54,7 +66,7 @@ func Refresh(ctx context.Context, b *domain.Book, src Source, force bool) Summar
 		from := priceFetchFrom(b, asset.ID, series)
 		data, err := src.Daily(ctx, Ref{Symbol: asset.Ticker, ISIN: asset.ISIN, Currency: asset.Currency}, from)
 		if err != nil {
-			sum.Warnings = append(sum.Warnings, fmt.Sprintf("%s: %v", asset.Ticker, err))
+			sum.Warnings = append(sum.Warnings, fmt.Sprintf("%s: %v", label, err))
 			continue
 		}
 		// Contract enforcement, not business logic: the Pofo source already
@@ -65,7 +77,7 @@ func Refresh(ctx context.Context, b *domain.Book, src Source, force bool) Summar
 		if data.Currency != "" && data.Currency != asset.Currency {
 			sum.Warnings = append(sum.Warnings, fmt.Sprintf(
 				"%s quotes in %s but the asset is declared in %s: quotes ignored",
-				asset.Ticker, data.Currency, asset.Currency))
+				label, data.Currency, asset.Currency))
 			continue
 		}
 		// A source that RESTATES its history - a share split, a currency
@@ -82,12 +94,12 @@ func Refresh(ctx context.Context, b *domain.Book, src Source, force bool) Summar
 				(full.Currency != "" && full.Currency != asset.Currency) {
 				sum.Warnings = append(sum.Warnings, fmt.Sprintf(
 					"%s: the source restated its history (split or redenomination) and the deep re-fetch failed: quotes ignored",
-					asset.Ticker))
+					label))
 				continue
 			}
 			sum.Warnings = append(sum.Warnings, fmt.Sprintf(
 				"%s: history restated by the source on %s (split or redenomination) - series rebuilt from %s; check the ledger quantities",
-				asset.Ticker, on, deep))
+				label, on, deep))
 			// Name the event when it looks like a split, and hand over the
 			// commands that record it: the price series is now split-adjusted
 			// over its whole history and the ledger is not, so the position
@@ -106,7 +118,7 @@ func Refresh(ctx context.Context, b *domain.Book, src Source, force bool) Summar
 			series.HistFrom = from // remember how deep we have fetched
 		}
 		mergeDividends(&b.Market, asset.ID, data.Dividends)
-		sum.Fetched = append(sum.Fetched, asset.Ticker)
+		sum.Fetched = append(sum.Fetched, label)
 	}
 	if ns, ok := src.(NowcastSource); ok {
 		refreshProxies(ctx, b, ns, force, &sum)
@@ -224,7 +236,7 @@ func splitAdvice(b *domain.Book, asset *domain.Asset, factor float64, on domain.
 	if !ok {
 		return "", nil
 	}
-	head := fmt.Sprintf("%s: the factor is %s, a %s split", asset.Ticker, trimRatio(factor), label)
+	head := fmt.Sprintf("%s: the factor is %s, a %s split", AssetLabel(asset), trimRatio(factor), label)
 	var cmds []string
 	for _, t := range b.Transactions {
 		if t.Asset != asset.ID || (t.Kind != domain.Buy && t.Kind != domain.Sell) || !t.Date.Before(on) {
@@ -326,14 +338,14 @@ func spotRefresh(ctx context.Context, b *domain.Book, src Source, extended bool)
 	}
 	var targets []target
 	for _, asset := range b.Assets {
-		if asset.Kind != domain.Security || asset.Ticker == "" {
+		if !quotable(asset) {
 			continue
 		}
 		b.Market.DropMismatchedQuotes(asset)
 		if b.Market.Proxies[asset.ID] != nil {
 			continue // estimated from its proxy's quotes, spotted below
 		}
-		id, ccy, ticker := asset.ID, asset.Currency, asset.Ticker
+		id, ccy, label := asset.ID, asset.Currency, AssetLabel(asset)
 		targets = append(targets, target{
 			ref: Ref{Symbol: asset.Ticker, ISIN: asset.ISIN, Currency: ccy},
 			apply: func(q Quote) {
@@ -343,11 +355,11 @@ func spotRefresh(ctx context.Context, b *domain.Book, src Source, extended bool)
 				// merged.
 				if q.Currency != "" && q.Currency != ccy {
 					sum.Warnings = append(sum.Warnings, fmt.Sprintf(
-						"%s spot in %s but the asset is declared in %s: quote ignored", ticker, q.Currency, ccy))
+						"%s spot in %s but the asset is declared in %s: quote ignored", label, q.Currency, ccy))
 					return
 				}
 				if q.Time.IsZero() {
-					sum.Warnings = append(sum.Warnings, fmt.Sprintf("%s: undated quote ignored", ticker))
+					sum.Warnings = append(sum.Warnings, fmt.Sprintf("%s: undated quote ignored", label))
 					return
 				}
 				if q.DisplayOnly() {
@@ -356,7 +368,7 @@ func spotRefresh(ctx context.Context, b *domain.Book, src Source, extended bool)
 					sum.Quotes[id] = q
 					return
 				}
-				sum.stale(ticker, q)
+				sum.stale(label, q)
 				series := b.Market.Price(id)
 				series.Quote = asset.QuoteKey()
 				series.Merge([]domain.PricePoint{{Date: domain.DateOf(q.Time), Close: q.Price}})
@@ -619,9 +631,10 @@ const proxyLookback = 14
 func refreshProxies(ctx context.Context, b *domain.Book, src NowcastSource, force bool, sum *Summary) {
 	today := domain.Today()
 	for _, asset := range b.Assets {
-		if asset.Kind != domain.Security || asset.Ticker == "" {
+		if !quotable(asset) {
 			continue
 		}
+		label := AssetLabel(asset)
 		proxy, ok := src.NowcastProxy(Ref{Symbol: asset.Ticker, ISIN: asset.ISIN, Currency: asset.Currency})
 		if !ok {
 			delete(b.Market.Proxies, asset.ID)
@@ -645,7 +658,7 @@ func refreshProxies(ctx context.Context, b *domain.Book, src NowcastSource, forc
 		closes, err := src.ProxyCloses(ctx, proxy, from)
 		if err != nil {
 			sum.Warnings = append(sum.Warnings, fmt.Sprintf(
-				"%s: proxy %s: %v - valued at its last published price", asset.Ticker, proxy.Symbol, err))
+				"%s: proxy %s: %v - valued at its last published price", label, proxy.Symbol, err))
 			continue
 		}
 		px.Closes = &domain.PriceSeries{FetchedAt: today, HistFrom: from}
@@ -655,7 +668,7 @@ func refreshProxies(ctx context.Context, b *domain.Book, src NowcastSource, forc
 			opens, err := src.OpenFactors(ctx, proxy, from)
 			if err != nil {
 				sum.Warnings = append(sum.Warnings, fmt.Sprintf(
-					"%s: no opening prices of %s (%v) - estimate anchored on its close", asset.Ticker, proxy.Symbol, err))
+					"%s: no opening prices of %s (%v) - estimate anchored on its close", label, proxy.Symbol, err))
 			} else {
 				px.Opens = &domain.PriceSeries{FetchedAt: today, HistFrom: from}
 				px.Opens.Merge(opens)

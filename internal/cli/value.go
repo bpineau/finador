@@ -205,19 +205,11 @@ func offHoursPrices(b *domain.Book, spot market.SpotSummary) (map[domain.AssetID
 		// No Kind: the note below already names the session and the instant.
 		prices[id] = portfolio.PriceOverride{Price: q.Price}
 		notes = append(notes, fmt.Sprintf("%s: %s %s, %s (off-hours print, not a close)",
-			assetLabel(asset), q.Session, q.Time.Local().Format("15:04 MST"),
+			market.AssetLabel(asset), q.Session, q.Time.Local().Format("15:04 MST"),
 			money(q.Price, asset.Currency)))
 	}
 	slices.Sort(notes) // map iteration order must not shuffle the output
 	return prices, notes
-}
-
-// assetLabel names an asset in a note: its ticker when it has one.
-func assetLabel(a *domain.Asset) string {
-	if a.Ticker != "" {
-		return a.Ticker
-	}
-	return a.Name
 }
 
 func printValuation(cmd *cobra.Command, scope portfolio.Scope, date domain.Date, v portfolio.Valuation, net bool, extended []string) {

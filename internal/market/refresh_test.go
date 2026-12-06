@@ -26,7 +26,7 @@ func (f *fakeSource) recordCurrency(ref Ref) {
 	if f.currencies == nil {
 		f.currencies = map[string]domain.Currency{}
 	}
-	f.currencies[ref.Symbol] = ref.Currency
+	f.currencies[refLabel(ref)] = ref.Currency
 }
 
 func (f *fakeSource) Resolve(_ context.Context, q string) (SymbolInfo, error) {
@@ -35,14 +35,15 @@ func (f *fakeSource) Resolve(_ context.Context, q string) (SymbolInfo, error) {
 }
 
 func (f *fakeSource) Daily(_ context.Context, ref Ref, from domain.Date) (DailyData, error) {
-	f.calls = append(f.calls, "DAILY "+ref.Symbol+" "+from.String())
+	key := refLabel(ref)
+	f.calls = append(f.calls, "DAILY "+key+" "+from.String())
 	f.recordCurrency(ref)
-	if f.fail[ref.Symbol] {
+	if f.fail[key] {
 		return DailyData{}, domain.ErrNotFound
 	}
 	// Like a real source, nothing before from: the overlap the restatement
 	// canary reads is the one the fetch start really yields.
-	d := f.daily[ref.Symbol]
+	d := f.daily[key]
 	d.Closes = slices.DeleteFunc(slices.Clone(d.Closes), func(p domain.PricePoint) bool { return p.Date.Before(from) })
 	return d, nil
 }
@@ -52,12 +53,13 @@ func (f *fakeSource) Intraday(_ context.Context, _ Ref) (IntradayData, error) {
 }
 
 func (f *fakeSource) Latest(_ context.Context, ref Ref) (Quote, error) {
-	f.calls = append(f.calls, "LATEST "+ref.Symbol)
+	key := refLabel(ref)
+	f.calls = append(f.calls, "LATEST "+key)
 	f.recordCurrency(ref)
-	if f.fail[ref.Symbol] {
+	if f.fail[key] {
 		return Quote{}, domain.ErrNotFound
 	}
-	q, ok := f.latest[ref.Symbol]
+	q, ok := f.latest[key]
 	if !ok {
 		return Quote{}, ErrNotCovered
 	}
@@ -1136,5 +1138,82 @@ func TestRefreshDropsAnotherInstrumentsQuotes(t *testing.T) {
 	}
 	if s.Quote != cw8.QuoteKey() {
 		t.Fatalf("series not re-keyed: %q", s.Quote)
+	}
+}
+
+type isinProxySource struct {
+	fakeSource
+}
+
+func (p *isinProxySource) NowcastProxy(ref Ref) (Proxy, bool) {
+	if ref.ISIN == "FR0010315770" {
+		return Proxy{Symbol: "URTH", Currency: domain.USD}, true
+	}
+	return Proxy{}, false
+}
+
+func (p *isinProxySource) ProxyCloses(_ context.Context, _ Proxy, _ domain.Date) ([]domain.PricePoint, error) {
+	return []domain.PricePoint{{Date: mustDate("2026-05-15"), Close: 150}}, nil
+}
+
+func (p *isinProxySource) OpenFactors(_ context.Context, _ Proxy, _ domain.Date) ([]domain.PricePoint, error) {
+	return nil, nil
+}
+
+// A security declared with an ISIN and no ticker (as the web UI and Android
+// allow) must still be fetched by Refresh, SpotRefresh and refreshProxies,
+// using the ISIN as its label in summaries and warnings.
+func TestRefreshSpotAndProxyCoverISINOnlySecurity(t *testing.T) {
+	const isin = "FR0010315770"
+	b := domain.NewBook()
+	if err := b.AddAccount(&domain.Account{ID: "pea", Name: "PEA", Currency: domain.EUR}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddAsset(&domain.Asset{
+		ID: "fund", Kind: domain.Security, Name: "Fonds Euro", ISIN: isin, Currency: domain.EUR,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddAsset(&domain.Asset{
+		ID: "unquoted", Kind: domain.Security, Name: "Unlisted", Currency: domain.EUR,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	src := &fakeSource{
+		daily: map[string]DailyData{
+			isin:       {Currency: domain.EUR, Closes: []domain.PricePoint{{Date: mustDate("2026-05-15"), Close: 120}}},
+			"EURUSD=X": {Currency: domain.USD, Closes: []domain.PricePoint{{Date: mustDate("2026-05-15"), Close: 1.1}}},
+		},
+		latest: map[string]Quote{
+			isin:       {Price: 125, Time: time.Date(2026, 5, 16, 15, 0, 0, 0, time.UTC), Currency: domain.EUR, Live: true},
+			"EURUSD=X": {Price: 1.11, Time: time.Date(2026, 5, 16, 15, 0, 0, 0, time.UTC), Currency: domain.USD, Live: true},
+		},
+	}
+
+	sum := Refresh(context.Background(), b, src, false)
+	if len(sum.Warnings) != 0 {
+		t.Fatalf("refresh warnings: %v", sum.Warnings)
+	}
+	if !slices.Contains(sum.Fetched, isin) {
+		t.Errorf("fetched = %v, want %q", sum.Fetched, isin)
+	}
+	if c, _, ok := b.Market.Price("fund").At(mustDate("2026-05-15")); !ok || c != 120 {
+		t.Errorf("daily close = %v (%v), want 120", c, ok)
+	}
+
+	spot := SpotRefresh(context.Background(), b, src)
+	if len(spot.Warnings) != 0 {
+		t.Fatalf("spot warnings: %v", spot.Warnings)
+	}
+	if got := spot.Quotes["fund"].Price; got != 125 {
+		t.Errorf("spot price = %v, want 125", got)
+	}
+
+	// Nowcast proxy discovery also runs for ISIN-only funds.
+	psrc := &isinProxySource{fakeSource: *src}
+	Refresh(context.Background(), b, psrc, true)
+	if px := b.Market.Proxies["fund"]; px == nil || px.Symbol != "URTH" {
+		t.Errorf("proxy = %+v, want URTH", px)
 	}
 }
