@@ -274,13 +274,29 @@ func atomicWrite(path string, data []byte) error {
 	if _, err := tmp.Write(data); err != nil {
 		return fmt.Errorf("write temp file: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		return fmt.Errorf("sync temp file: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp file: %w", err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("rename temp file: %w", err)
 	}
+	syncDir(path)
 	return nil
+}
+
+// syncDir fsyncs the directory holding path, making a just-renamed entry
+// durable. Best-effort: some filesystems refuse to fsync a directory, and the
+// data itself was already synced.
+func syncDir(path string) {
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return
+	}
+	defer d.Close()
+	_ = d.Sync()
 }
 
 // pull refreshes the working copy from the remote. INVARIANT: only call this

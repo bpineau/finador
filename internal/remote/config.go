@@ -121,12 +121,16 @@ func Save(c Config) error {
 	if _, err := tmp.Write(data); err != nil {
 		return fmt.Errorf("write temp config: %w", err)
 	}
+	if err := tmp.Sync(); err != nil {
+		return fmt.Errorf("sync temp config: %w", err)
+	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temp config: %w", err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("rename config: %w", err)
 	}
+	syncDir(path)
 	return nil
 }
 
