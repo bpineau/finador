@@ -934,3 +934,24 @@ func TestTradeLiquidityRebateSignAndStableHash(t *testing.T) {
 		t.Errorf("importHash moved with commission sign: %q vs %q", got, buy.ImportHash)
 	}
 }
+
+// ClosedLot rows restate an Order lot by lot and stay quiet; any other
+// non-Order DataDiscriminator (e.g. Trade) is counted in Ignored instead of
+// disappearing silently.
+func TestTradeUnknownDiscriminatorIsCountedNotDropped(t *testing.T) {
+	const src = "Trades,Header,DataDiscriminator,Asset Category,Currency,Symbol,Date/Time,Quantity,T. Price,Proceeds,Comm/Fee,Code\n" +
+		"Trades,Data,Order,Stocks,EUR,CW8,\"2026-01-20, 09:12:00\",10,450,-4500,-1.5,O\n" +
+		"Trades,Data,ClosedLot,Stocks,EUR,CW8,\"2026-01-20, 09:12:00\",10,450,-4500,0,O\n" +
+		"Trades,Data,Trade,Stocks,EUR,CW8,\"2026-01-21, 10:00:00\",5,460,-2300,-1,O\n"
+	b := book(t)
+	res, err := Import(b, strings.NewReader(src), Options{Account: "CTO Meridia"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Added != 1 || len(b.Transactions) != 1 {
+		t.Fatalf("added=%d txs=%d, want 1", res.Added, len(b.Transactions))
+	}
+	if res.Ignored["Trades: Trade"] != 1 || len(res.Ignored) != 1 {
+		t.Errorf("ignored = %v, want only Trades: Trade (1)", res.Ignored)
+	}
+}

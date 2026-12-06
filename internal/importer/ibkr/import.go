@@ -387,6 +387,9 @@ func (im *importer) row(r row) error {
 // a sell brings in proceeds minus commission. See the package doc.
 func (im *importer) trade(r row) error {
 	if d := r.get("DataDiscriminator"); d != "" && d != "Order" {
+		if d != "ClosedLot" {
+			im.ignore("Trades: " + d)
+		}
 		return nil // ClosedLot lines restate an order lot by lot
 	}
 	// The date filter comes first, and everywhere: a line out of range is
