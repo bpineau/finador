@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"finador/internal/domain"
+	"finador/internal/portfolio"
 )
 
 func tradeCmd(a *app, use string, kind domain.TxKind, short string, create bool) *cobra.Command {
@@ -39,6 +40,9 @@ func tradeCmd(a *app, use string, kind domain.TxKind, short string, create bool)
 				if err != nil || qty.IsZero() {
 					return fmt.Errorf("invalid quantity %q", args[1])
 				}
+				if qty.IsNegative() && kind != domain.Buy {
+					return fmt.Errorf("invalid quantity %q: quantity must not be negative", args[1])
+				}
 				total, date, err := parseTradeTail(args[2:], qty)
 				if err != nil {
 					return err
@@ -55,12 +59,16 @@ func tradeCmd(a *app, use string, kind domain.TxKind, short string, create bool)
 				if err != nil {
 					return err
 				}
-				tx := b.Add(domain.Transaction{
+				candidate := domain.Transaction{
 					Date: date, Account: acc.ID, Asset: asset.ID, Kind: effective,
 					Quantity: qty.Abs(),
 					Amount:   domain.Money{Amount: total, Currency: effectiveCcy},
 					Note:     note,
-				})
+				}
+				if err := portfolio.ValidateTransaction(b, candidate, ""); err != nil {
+					return err
+				}
+				tx := b.Add(candidate)
 				fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s %s × %s = %s (%s)\n",
 					tx.ID, tx.Kind, asset.Name, tx.Quantity, tx.Amount, acc.Name)
 				if err := applyLabels(b, acc.ID, asset.ID, labels); err != nil {
@@ -106,7 +114,10 @@ func parseTradeTail(rest []string, qty decimal.Decimal) (total decimal.Decimal, 
 			}
 			total = p.Mul(qty.Abs())
 		} else if t, terr := decimal.NewFromString(arg); terr == nil {
-			total = t.Abs()
+			if t.IsNegative() {
+				return total, date, fmt.Errorf("invalid amount %q: amount must not be negative", arg)
+			}
+			total = t
 		} else {
 			return total, date, fmt.Errorf("unexpected argument %q (expected @price, total or date)", arg)
 		}

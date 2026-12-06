@@ -67,9 +67,13 @@ func holdings(b *domain.Book, ordered []*domain.Transaction, asOf domain.Date) [
 
 // Quantity replays the quantity of one asset inside one account at asOf.
 func Quantity(b *domain.Book, acc domain.AccountID, asset domain.AssetID, asOf domain.Date) decimal.Decimal {
+	return quantityExcluding(b, acc, asset, asOf, "")
+}
+
+func quantityExcluding(b *domain.Book, acc domain.AccountID, asset domain.AssetID, asOf domain.Date, skip domain.TxID) decimal.Decimal {
 	q := decimal.Zero
 	for _, t := range b.Transactions {
-		if asOf.Before(t.Date) || t.Account != acc || t.Asset != asset {
+		if t.ID == skip || asOf.Before(t.Date) || t.Account != acc || t.Asset != asset {
 			continue
 		}
 		switch t.Kind {
@@ -119,13 +123,50 @@ func sorted(b *domain.Book, statementsLast bool) []*domain.Transaction {
 	return txs
 }
 
+// ValidateTransaction enforces the write-time transaction invariants shared by
+// the CLI and web facades: nonnegative quantity and amount (zero amounts remain
+// valid, including free shares and closed properties), positive quantity on
+// trades, an asset on trades and dividends, and a positive holding on security
+// statements. When replacing is non-empty (an edit), that previous version of
+// the transaction is excluded from the holding check.
+func ValidateTransaction(b *domain.Book, tx domain.Transaction, replacing domain.TxID) error {
+	if tx.Amount.Amount.IsNegative() {
+		return fmt.Errorf("invalid amount %s: amount must not be negative", tx.Amount.Amount)
+	}
+	if tx.Quantity.IsNegative() {
+		return fmt.Errorf("invalid quantity %s: quantity must not be negative", tx.Quantity)
+	}
+	if (tx.Kind == domain.Buy || tx.Kind == domain.Sell) && !tx.Quantity.IsPositive() {
+		return fmt.Errorf("quantity required for a %s", tx.Kind)
+	}
+	if (tx.Kind == domain.Buy || tx.Kind == domain.Sell || tx.Kind == domain.Dividend) && tx.Asset == "" {
+		return fmt.Errorf("a %s requires an asset", tx.Kind)
+	}
+	if tx.Kind == domain.Statement && tx.Asset != "" {
+		acc, err := b.Account(string(tx.Account))
+		if err != nil {
+			return err
+		}
+		asset, err := b.Asset(string(tx.Asset))
+		if err != nil {
+			return err
+		}
+		return checkSecurityStatement(b, acc, asset, tx.Date, replacing)
+	}
+	return nil
+}
+
 // CheckSecurityStatement refuses a valuation statement on a security that the
 // account does not hold at that date. A security's quantity comes from its
 // buys and sells only: such a statement would be read as the value of zero
 // shares, and the holding would silently count for nothing. Buy it first
 // (`asset buy`, at cost), then the statement re-prices it per share (D27).
 func CheckSecurityStatement(b *domain.Book, acc *domain.Account, asset *domain.Asset, at domain.Date) error {
-	if asset.Kind != domain.Security || Quantity(b, acc.ID, asset.ID, at).IsPositive() {
+	return checkSecurityStatement(b, acc, asset, at, "")
+}
+
+func checkSecurityStatement(b *domain.Book, acc *domain.Account, asset *domain.Asset, at domain.Date, replacing domain.TxID) error {
+	if asset.Kind != domain.Security || quantityExcluding(b, acc.ID, asset.ID, at, replacing).IsPositive() {
 		return nil
 	}
 	return fmt.Errorf("%s holds no %s on %s: a security's quantity comes from its buys - record it first "+

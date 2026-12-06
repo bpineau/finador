@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"finador/internal/domain"
+	"finador/internal/portfolio"
 )
 
 func txCmd(a *app) *cobra.Command {
@@ -101,8 +102,9 @@ func txEdit(a *app) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				edited := *tx
 				if date != "" {
-					if tx.Date, err = domain.ParseDate(date); err != nil {
+					if edited.Date, err = domain.ParseDate(date); err != nil {
 						return err
 					}
 				}
@@ -111,17 +113,17 @@ func txEdit(a *app) *cobra.Command {
 					if err != nil {
 						return err
 					}
-					tx.Account = acc.ID
+					edited.Account = acc.ID
 				}
 				if asset != "" {
 					as, err := b.Asset(asset)
 					if err != nil {
 						return err
 					}
-					tx.Asset = as.ID
+					edited.Asset = as.ID
 				}
 				if kind != "" {
-					if tx.Kind, err = domain.ParseTxKind(kind); err != nil {
+					if edited.Kind, err = domain.ParseTxKind(kind); err != nil {
 						return err
 					}
 				}
@@ -130,18 +132,22 @@ func txEdit(a *app) *cobra.Command {
 					if err != nil {
 						return fmt.Errorf("invalid quantity %q: %w", qty, err)
 					}
-					tx.Quantity = q.Abs()
+					edited.Quantity = q
 				}
 				if total != "" {
 					m, err := decimal.NewFromString(total)
 					if err != nil {
 						return fmt.Errorf("invalid amount %q: %w", total, err)
 					}
-					tx.Amount.Amount = m.Abs()
+					edited.Amount.Amount = m
 				}
 				if cmd.Flags().Changed("note") {
-					tx.Note = note
+					edited.Note = note
 				}
+				if err := portfolio.ValidateTransaction(b, edited, tx.ID); err != nil {
+					return err
+				}
+				*tx = edited
 				fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s %s qty=%s %s\n",
 					tx.ID, tx.Date, tx.Kind, tx.Quantity, tx.Amount)
 				return nil

@@ -85,6 +85,9 @@ func TestTxFormRejections(t *testing.T) {
 		{"buy without asset", valid(url.Values{"asset": {""}}), "requires an asset"},
 		{"dividend without asset", valid(url.Values{"kind": {"dividend"}, "asset": {""}}), "requires an asset"},
 		{"buy without quantity", valid(url.Values{"qty": {""}}), "quantity required"},
+		{"buy with zero quantity", valid(url.Values{"qty": {"0"}}), "quantity required"},
+		{"negative quantity", valid(url.Values{"qty": {"-3"}}), "must not be negative"},
+		{"negative amount", valid(url.Values{"amount": {"-1700"}}), "must not be negative"},
 		{"quantity not a number", valid(url.Values{"qty": {"ten"}}), "invalid quantity"},
 		{"amount not a number", valid(url.Values{"amount": {"1 115"}}), "invalid amount"},
 		{"amount missing", valid(url.Values{"amount": {""}}), "invalid amount"},
@@ -138,12 +141,12 @@ func TestTxFormAccepts(t *testing.T) {
 					t.Errorf("currency = %s, want USD", tx.Amount.Currency)
 				}
 			}},
-		{"signs are dropped, the kind carries the direction",
-			url.Values{"date": {"2026-06-03"}, "kind": {"sell"}, "account": {"pea"},
-				"asset": {"cw8"}, "qty": {"-3"}, "amount": {"-1700"}},
+		{"zero amount (free shares) stays valid",
+			url.Values{"date": {"2026-06-03"}, "kind": {"buy"}, "account": {"pea"},
+				"asset": {"cw8"}, "qty": {"3"}, "amount": {"0"}},
 			func(t *testing.T, tx *domain.Transaction) {
-				if tx.Quantity.IsNegative() || tx.Amount.Amount.IsNegative() {
-					t.Errorf("tx = %+v, want positive quantity and amount", tx)
+				if !tx.Amount.Amount.IsZero() || tx.Quantity.String() != "3" {
+					t.Errorf("tx = %+v, want 3 shares at 0 cost", tx)
 				}
 			}},
 	}
@@ -210,6 +213,19 @@ func TestTxEditAndDeleteEdgeCases(t *testing.T) {
 	}
 	if code, _, _ := postForm(t, srv, "/tx/nope/delete", url.Values{}); code != http.StatusNotFound {
 		t.Errorf("delete unknown tx = %d, want 404", code)
+	}
+
+	// Turning the sole buy of a security into a statement must be rejected: the
+	// replaced buy is excluded from CheckSecurityStatement, leaving 0 shares held.
+	code, body, _ = postForm(t, srv, "/tx/"+id+"/edit", url.Values{
+		"date": {"2026-06-01"}, "kind": {"statement"}, "account": {"pea"}, "asset": {"cw8"},
+		"amount": {"5500"},
+	})
+	if code != http.StatusBadRequest || !strings.Contains(body, "holds no") {
+		t.Fatalf("converting sole buy to statement = %d\n%s", code, excerpt(body))
+	}
+	if f.Book.Transactions[1].Kind != domain.Buy {
+		t.Errorf("rejected edit changed kind to %s", f.Book.Transactions[1].Kind)
 	}
 }
 

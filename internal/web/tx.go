@@ -294,7 +294,7 @@ func (s *Server) txCreate(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b := s.file.Book
-	tx, err := parseTxForm(b, r)
+	tx, err := parseTxForm(b, r, "")
 	if err != nil {
 		s.revert() // the form may have created its asset before failing
 		s.renderTxPage(w, http.StatusBadRequest, "", err.Error())
@@ -308,7 +308,7 @@ func (s *Server) txCreate(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/tx", http.StatusSeeOther)
 }
 
-func parseTxForm(b *domain.Book, r *http.Request) (domain.Transaction, error) {
+func parseTxForm(b *domain.Book, r *http.Request, replacing domain.TxID) (domain.Transaction, error) {
 	var zero domain.Transaction
 	date, err := domain.ParseDate(r.FormValue("date"))
 	if err != nil {
@@ -339,20 +339,14 @@ func parseTxForm(b *domain.Book, r *http.Request) (domain.Transaction, error) {
 			ccy = asset.Currency
 		} // an asset to be created is priced in the currency entered, else the account's
 	}
-	if (kind == domain.Buy || kind == domain.Sell || kind == domain.Dividend) && assetRef == "" {
-		return zero, fmt.Errorf("a %s requires an asset", kind)
-	}
 
-	tx := domain.Transaction{Date: date, Kind: kind, Note: r.FormValue("note")}
+	tx := domain.Transaction{Date: date, Account: acc.ID, Kind: kind, Note: r.FormValue("note")}
 	if q := r.FormValue("qty"); q != "" {
 		qty, err := decimal.NewFromString(q)
 		if err != nil {
 			return zero, fmt.Errorf("invalid quantity %q", q)
 		}
-		tx.Quantity = qty.Abs()
-	}
-	if (kind == domain.Buy || kind == domain.Sell) && tx.Quantity.IsZero() {
-		return zero, fmt.Errorf("quantity required for a %s", kind)
+		tx.Quantity = qty
 	}
 	amount, err := decimal.NewFromString(r.FormValue("amount"))
 	if err != nil {
@@ -371,16 +365,13 @@ func parseTxForm(b *domain.Book, r *http.Request) (domain.Transaction, error) {
 			return zero, err
 		}
 	}
-	if kind == domain.Statement && asset != nil {
-		if err := portfolio.CheckSecurityStatement(b, acc, asset, date); err != nil {
-			return zero, err
-		}
-	}
-	tx.Account = acc.ID
 	if asset != nil {
 		tx.Asset = asset.ID
 	}
-	tx.Amount = domain.Money{Amount: amount.Abs(), Currency: ccy}
+	tx.Amount = domain.Money{Amount: amount, Currency: ccy}
+	if err := portfolio.ValidateTransaction(b, tx, replacing); err != nil {
+		return zero, err
+	}
 	return tx, nil
 }
 
@@ -444,7 +435,7 @@ func (s *Server) txEditSubmit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	parsed, err := parseTxForm(s.file.Book, r)
+	parsed, err := parseTxForm(s.file.Book, r, tx.ID)
 	if err != nil {
 		s.revert()
 		s.renderTxEdit(w, http.StatusBadRequest, tx, err.Error())

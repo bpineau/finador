@@ -1707,3 +1707,58 @@ func TestExportScriptRebuildsFeesNotesAndDefaultAccount(t *testing.T) {
 		t.Errorf("default-account rebuilt as %q, want the account's name", got)
 	}
 }
+
+func TestWriteValidation(t *testing.T) {
+	db := newDB(t)
+	run(t, db, "account", "add", "Livret A")
+	run(t, db, "account", "add", "PEA Zephyr", "--tax", "gains:17.2%")
+	run(t, db, "asset", "add", "CW8.PA", "--alias", "cw8")
+	run(t, db, "asset", "add", "Appart Lyon", "--kind", "property")
+
+	// Negative amounts are rejected on statements, flows and trades.
+	for _, args := range [][]string{
+		{"cash", "set", "--", "Livret A", "-5000"},
+		{"asset", "set", "--account", "Livret A", "--", "Appart Lyon", "-100000"},
+		{"cash", "deposit", "--", "Livret A", "-100"},
+		{"cash", "withdraw", "--", "Livret A", "-100"},
+		{"cash", "fee", "--", "Livret A", "-10"},
+		{"asset", "dividend", "--account", "PEA Zephyr", "--", "cw8", "-50"},
+		{"asset", "fee", "--account", "PEA Zephyr", "--", "cw8", "-5"},
+		{"asset", "sell", "--account", "PEA Zephyr", "--", "cw8", "-2", "@500"},
+		{"asset", "buy", "--account", "PEA Zephyr", "--", "cw8", "2", "-500"},
+	} {
+		if _, err := tryRun(t, db, args...); err == nil {
+			t.Errorf("expected error for %v, got nil", args)
+		}
+	}
+
+	// Zero amounts remain valid (closing a property, zero cash balance, free shares).
+	run(t, db, "cash", "set", "Livret A", "0")
+	run(t, db, "asset", "set", "Appart Lyon", "0", "--account", "Livret A")
+	depOut := run(t, db, "cash", "deposit", "Livret A", "1000", "2026-01-05")
+	depID := strings.Trim(strings.Fields(depOut)[0], "[]")
+	buyOut := run(t, db, "asset", "buy", "cw8", "10", "0", "2026-01-10", "--account", "PEA Zephyr")
+	buyID := strings.Trim(strings.Fields(buyOut)[0], "[]")
+	stmtOut := run(t, db, "asset", "set", "cw8", "5000", "--account", "PEA Zephyr", "--at", "2026-01-15")
+	stmtID := strings.Trim(strings.Fields(stmtOut)[0], "[]")
+
+	// tx edit enforces the same invariants as creation, excluding the replaced tx
+	// from CheckSecurityStatement.
+	for _, args := range [][]string{
+		{"tx", "edit", buyID, "--qty", "0"},
+		{"tx", "edit", buyID, "--qty", "-1"},
+		{"tx", "edit", buyID, "--total", "-100"},
+		{"tx", "edit", depID, "--kind", "buy", "--qty", "1"},
+		{"tx", "edit", depID, "--kind", "dividend"},
+		{"tx", "edit", buyID, "--kind", "statement"},
+		{"tx", "edit", stmtID, "--date", "2026-01-05"},
+	} {
+		if _, err := tryRun(t, db, args...); err == nil {
+			t.Errorf("expected error for %v, got nil", args)
+		}
+	}
+
+	// Valid edits still pass (zero amount on a buy, updated amount on a security statement).
+	run(t, db, "tx", "edit", buyID, "--total", "0")
+	run(t, db, "tx", "edit", stmtID, "--total", "5200")
+}

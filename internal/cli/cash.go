@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"finador/internal/domain"
+	"finador/internal/portfolio"
 )
 
 func cashCmd(a *app) *cobra.Command {
@@ -70,17 +71,21 @@ func cashSet(a *app) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				candidate := domain.Transaction{
+					Date: date, Account: acc.ID, Kind: domain.Statement,
+					Amount: domain.Money{Amount: amount, Currency: effectiveCcy},
+					Note:   note,
+				}
+				if err := portfolio.ValidateTransaction(b, candidate, ""); err != nil {
+					return err
+				}
 				if n := tradesSinceLastCashStatement(b, acc.ID, date); n > 0 {
 					fmt.Fprintf(cmd.ErrOrStderr(),
 						"warning: %s has %d trade(s) since its last cash statement, and a trade never spends declared cash.\n"+
 							"         The gap this statement closes will count as performance. If this balance dropped\n"+
 							"         because you invested it, record \"cash withdraw\" instead.\n", acc.Name, n)
 				}
-				tx := b.Add(domain.Transaction{
-					Date: date, Account: acc.ID, Kind: domain.Statement,
-					Amount: domain.Money{Amount: amount, Currency: effectiveCcy},
-					Note:   note,
-				})
+				tx := b.Add(candidate)
 				fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s: %s on %s\n", tx.ID, acc.Name, tx.Amount, tx.Date)
 				return nil
 			})

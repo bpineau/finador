@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"finador/internal/domain"
+	"finador/internal/portfolio"
 )
 
 func flowCmd(a *app, use string, kind domain.TxKind, short, example string) *cobra.Command {
@@ -36,11 +37,15 @@ func flowCmd(a *app, use string, kind domain.TxKind, short, example string) *cob
 				if err != nil {
 					return err
 				}
-				tx := b.Add(domain.Transaction{
+				candidate := domain.Transaction{
 					Date: date, Account: acc.ID, Kind: kind,
-					Amount: domain.Money{Amount: amount.Abs(), Currency: effectiveCcy},
+					Amount: domain.Money{Amount: amount, Currency: effectiveCcy},
 					Note:   note,
-				})
+				}
+				if err := portfolio.ValidateTransaction(b, candidate, ""); err != nil {
+					return err
+				}
+				tx := b.Add(candidate)
 				fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s %s: %s on %s\n", tx.ID, tx.Kind, acc.Name, tx.Amount, tx.Date)
 				return nil
 			})

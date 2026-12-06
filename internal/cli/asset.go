@@ -143,14 +143,18 @@ func assetIncomeCmd(a *app, use string, kind domain.TxKind, short, example strin
 				if err != nil {
 					return err
 				}
-				tx := b.Add(domain.Transaction{
+				candidate := domain.Transaction{
 					Date:    date,
 					Account: acc.ID,
 					Asset:   asset.ID,
 					Kind:    kind,
-					Amount:  domain.Money{Amount: amount.Abs(), Currency: effectiveCcy},
+					Amount:  domain.Money{Amount: amount, Currency: effectiveCcy},
 					Note:    note,
-				})
+				}
+				if err := portfolio.ValidateTransaction(b, candidate, ""); err != nil {
+					return err
+				}
+				tx := b.Add(candidate)
 				fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s %s: %s on %s (%s)\n",
 					tx.ID, tx.Kind, asset.Name, tx.Amount, tx.Date, acc.Name)
 				if err := applyLabels(b, acc.ID, asset.ID, labels); err != nil {
@@ -193,18 +197,19 @@ func assetSet(a *app) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if err := portfolio.CheckSecurityStatement(b, acc, asset, date); err != nil {
-					return err
-				}
 				effectiveCcy, err := currencyOr(ccy, asset.Currency)
 				if err != nil {
 					return err
 				}
-				tx := b.Add(domain.Transaction{
+				candidate := domain.Transaction{
 					Date: date, Account: acc.ID, Asset: asset.ID, Kind: domain.Statement,
 					Amount: domain.Money{Amount: value, Currency: effectiveCcy},
 					Note:   note,
-				})
+				}
+				if err := portfolio.ValidateTransaction(b, candidate, ""); err != nil {
+					return err
+				}
+				tx := b.Add(candidate)
 				fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s = %s on %s\n", tx.ID, asset.Name, tx.Amount, tx.Date)
 				if err := applyLabels(b, acc.ID, asset.ID, labels); err != nil {
 					return err
