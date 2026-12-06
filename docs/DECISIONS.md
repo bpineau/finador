@@ -1599,3 +1599,27 @@ copie dépend de la branche ; une copie antérieure garde son chemin (et sa clé
 Keychain), liée une fois à sa branche par un fichier `.branch`. Les cotes du
 cache sont jetées à l'ouverture quand l'instrument d'un actif a changé ailleurs.
 **Remplace** le choix de D10 sur l'empreinte et le refus jusqu'au redémarrage.
+
+## D61 - Un bien immobilier clôturé à 0 n'apporte aucune base fiscale à son enveloppe
+
+*2026-12-06.*
+
+**Le symptôme :** clôturer un bien vendu par `asset set <bien> 0` (la recette du
+README) dans une enveloppe `gains:N%` laissait sa base d'acquisition dans
+`accountBasis` : son estimation initiale (`opening`, bien adopté) ou ses
+achats/ventes/frais (bien acheté, D58). Sur une enveloppe à 36,2 % portant un
+bien vendu (base 280 kEUR, clôturé à 0) et un second bien en plus-value de
+100 kEUR, la base fantôme absorbait entièrement le gain et l'impôt latent total
+tombait à 0 au lieu de 36 200 EUR.
+
+**La règle retenue :** un bien (`Property`) dont la dernière estimation à la
+date vaut 0 est clôturé et n'apporte aucune base à son enveloppe, ni `opening`
+ni ses achats, ventes ou frais. `Value()` (`accountBasis`) et `Series()`
+(`pairState.flowBasis` séparé de `accountState.flowBasis`) appliquent la même
+règle, ainsi que le client Android (`Valuator.kt`). Les deux fuzz d'accord
+(`TestFuzzValueSeriesEndpoint`, `EndpointFuzzTest`) génèrent désormais aussi des
+relevés à 0 pour tenir l'égalité point final.
+
+**Accepté :** aucun traitement spécial pour une réouverture après un relevé à 0
+(un nouveau relevé non nul sur le même bien réactive simplement sa base dans les
+deux moteurs ; en pratique un autre bien est un autre actif).

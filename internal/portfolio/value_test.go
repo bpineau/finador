@@ -361,3 +361,64 @@ func TestPropertyPurchaseAndFirstEstimateCountOnce(t *testing.T) {
 		approx(t, "capital introduced by the property declarations", totalFlow, 150)
 	}
 }
+
+func TestClosedPropertyContributesNoEnvelopeBasis(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(*domain.Book, domain.AccountID, domain.AssetID)
+	}{
+		{
+			name: "adopted property closed at zero",
+			setup: func(b *domain.Book, acc domain.AccountID, closed domain.AssetID) {
+				b.Add(domain.Transaction{Date: mustDate("2025-02-12"), Account: acc, Asset: closed, Kind: domain.Statement, Amount: eur("280000")})
+				b.Add(domain.Transaction{Date: mustDate("2026-06-01"), Account: acc, Asset: closed, Kind: domain.Statement, Amount: eur("350000")})
+				b.Add(domain.Transaction{Date: mustDate("2026-09-15"), Account: acc, Asset: closed, Kind: domain.Statement, Amount: eur("0")})
+			},
+		},
+		{
+			name: "bought property with fee closed at zero",
+			setup: func(b *domain.Book, acc domain.AccountID, closed domain.AssetID) {
+				b.Add(domain.Transaction{Date: mustDate("2025-02-12"), Account: acc, Asset: closed, Kind: domain.Buy, Quantity: dec("1"), Amount: eur("270000")})
+				b.Add(domain.Transaction{Date: mustDate("2025-02-12"), Account: acc, Asset: closed, Kind: domain.Fee, Amount: eur("10000")})
+				b.Add(domain.Transaction{Date: mustDate("2026-09-15"), Account: acc, Asset: closed, Kind: domain.Statement, Amount: eur("0")})
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := domain.NewBook()
+			acc := addAccount(t, b, "Patrimoine immo", domain.EUR)
+			acc.Tax, _ = domain.ParseTaxRule("gains:36.2%")
+			closed := &domain.Asset{ID: "closed", Kind: domain.Property, Name: "Maison A", Currency: domain.EUR, Group: "immo"}
+			open := &domain.Asset{ID: "open", Kind: domain.Property, Name: "Appart B", Currency: domain.EUR, Group: "immo"}
+			for _, a := range []*domain.Asset{closed, open} {
+				if err := b.AddAsset(a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tc.setup(b, acc.ID, closed.ID)
+			b.Add(domain.Transaction{Date: mustDate("2025-02-12"), Account: acc.ID, Asset: open.ID, Kind: domain.Statement, Amount: eur("200000")})
+			b.Add(domain.Transaction{Date: mustDate("2026-10-01"), Account: acc.ID, Asset: open.ID, Kind: domain.Statement, Amount: eur("300000")})
+
+			at := mustDate("2026-10-01")
+			for _, sc := range []Scope{{Kind: All}, AccountScope(acc)} {
+				v, err := Value(b, sc, at, domain.EUR, fxStub{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				approx(t, "gross", v.Gross, 300000)
+				approx(t, "tax on remaining +100k gain", v.Tax, 36200)
+				approx(t, "net", v.Net, 263800)
+
+				res, err := Series(b, sc, mustDate("2025-02-12"), at, domain.EUR, fxStub{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				last := res.Points[len(res.Points)-1]
+				approx(t, "series gross", last.Gross, v.Gross)
+				approx(t, "series net", last.Net, v.Net)
+			}
+		})
+	}
+}

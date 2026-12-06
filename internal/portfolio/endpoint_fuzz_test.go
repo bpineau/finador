@@ -60,12 +60,16 @@ func TestFuzzValueSeriesEndpoint(t *testing.T) {
 			if k != domain.Deposit && k != domain.Withdraw && rng.Intn(5) > 0 {
 				asset = assetIDs[rng.Intn(len(assetIDs))]
 			}
+			amt := int64(100 * (1 + rng.Intn(9)))
+			if k == domain.Statement && rng.Intn(4) == 0 {
+				amt = 0 // exercise closed properties and zero cash balances
+			}
 			tx := domain.Transaction{
 				ID:      domain.TxID(fmt.Sprintf("t%02d", i)),
 				Date:    mustDate(fmt.Sprintf("2026-02-%02d", 1+rng.Intn(4))), // same-day collisions on purpose
 				Account: accIDs[rng.Intn(len(accIDs))], Asset: asset, Kind: k,
 				Quantity: decimal.NewFromInt(int64(1 + rng.Intn(9))),
-				Amount:   domain.Money{Amount: decimal.NewFromInt(int64(100 * (1 + rng.Intn(9)))), Currency: ccys[rng.Intn(2)]},
+				Amount:   domain.Money{Amount: decimal.NewFromInt(amt), Currency: ccys[rng.Intn(2)]},
 			}
 			b.Transactions = append(b.Transactions, &tx)
 		}

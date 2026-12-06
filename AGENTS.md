@@ -174,7 +174,8 @@ cmd/finador → cli ─┬→ store ──→ domain
   when the position was already bought in the ledger: its buys carried the
   flows. Security statements are NAV observations scaled per share (D27).
   A property stays at its recorded cost until its first estimate (D58). Each later
-  declaration adjusts its whole value and only the difference enters flows.
+  declaration adjusts its whole value and only the difference enters flows. A
+  property closed at 0 contributes no basis to its envelope (D61).
 - **Cash is declarative** (D29): an account's balance is what pure-cash
   Statement/Deposit/Withdraw records say, and nothing else. Buys, sells,
   dividends and fees never move it; every trade is an external flow, on every

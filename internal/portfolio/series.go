@@ -141,6 +141,7 @@ type pairState struct {
 	stmt        *domain.Money
 	stmtQty     float64
 	first       float64 // paid opening cost, or first estimate for an adopted property
+	flowBasis   float64 // property buys - sells + fees in display currency (dropped while closed at 0)
 	hasFst      bool
 	paidOpening bool
 }
@@ -314,7 +315,7 @@ func (w *walker) applyTx(t *domain.Transaction, collect bool) {
 			// Carry the acquisition at cost until the first estimate.
 			p.first += sign * disp
 			p.paidOpening = p.paidOpening || (t.Kind == domain.Buy && t.Amount.Amount.IsPositive())
-			acc.flowBasis += sign * disp
+			p.flowBasis += sign * disp
 			if w.scope.hasAsset(acc.acc, p.asset) {
 				w.addFlow(t.Date, sign*disp, collect)
 			}
@@ -356,7 +357,11 @@ func (w *walker) applyTx(t *domain.Transaction, collect bool) {
 		}
 
 		// A trade never moves cash: it is capital crossing the scope boundary.
-		acc.flowBasis += sign * disp
+		if p.asset.Kind == domain.Property {
+			p.flowBasis += sign * disp
+		} else {
+			acc.flowBasis += sign * disp
+		}
 		if w.scope.hasAsset(acc.acc, p.asset) {
 			w.addFlow(t.Date, sign*flowVal, collect)
 		}
@@ -399,7 +404,11 @@ func (w *walker) applyTx(t *domain.Transaction, collect bool) {
 			return
 		}
 		disp := w.convTx(t, w.ccy)
-		acc.flowBasis += disp
+		if p.asset.Kind == domain.Property {
+			p.flowBasis += disp
+		} else {
+			acc.flowBasis += disp
+		}
 		if w.scope.hasAsset(acc.acc, p.asset) {
 			w.addFlow(t.Date, disp, collect)
 		}
@@ -599,10 +608,19 @@ func (w *walker) valueAt(d domain.Date) (gross, net float64) {
 				if w.scope.hasCash(accSt.acc) {
 					basis += w.convF(accSt.cash, accSt.acc.Currency, w.ccy, d, accSt.acc.Name+" cash")
 				}
-				// Add first-statement basis for property assets in this account
+				// Add basis for open properties in this account; a property
+				// whose latest estimate is zero is closed and contributes no
+				// basis at all (D61).
 				for _, k := range w.order {
 					p := w.pairs[k]
-					if p.acc.ID == accID && p.asset.Kind == domain.Property && p.hasFst && !p.paidOpening {
+					if p.acc.ID != accID || p.asset.Kind != domain.Property {
+						continue
+					}
+					if p.stmt != nil && p.stmt.Amount.IsZero() {
+						continue
+					}
+					basis += p.flowBasis
+					if p.hasFst && !p.paidOpening {
 						basis += p.first
 					}
 				}

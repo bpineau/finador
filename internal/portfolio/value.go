@@ -499,7 +499,22 @@ func (v *valuer) accountTax(acc *domain.Account, gross float64) (float64, error)
 	return 0, nil
 }
 
+// propertyClosed reports whether a property's latest estimate at v.at is zero,
+// meaning the position was closed and contributes no basis to its envelope.
+func (v *valuer) propertyClosed(acc domain.AccountID, asset domain.AssetID) bool {
+	if asset == "" {
+		return false
+	}
+	a, err := v.b.Asset(string(asset))
+	if err != nil || a.Kind != domain.Property {
+		return false
+	}
+	last, ok := v.lastStatement(acc, asset)
+	return ok && last.Amount.Amount.IsZero()
+}
+
 func (v *valuer) accountBasis(acc *domain.Account) (float64, error) {
+	closed := map[domain.AssetID]bool{}
 	basis := 0.0
 	for _, t := range v.ordered {
 		if v.at.Before(t.Date) || t.Account != acc.ID {
@@ -514,6 +529,16 @@ func (v *valuer) accountBasis(acc *domain.Account) (float64, error) {
 		default:
 			continue
 		}
+		if t.Asset != "" {
+			isClosed, seen := closed[t.Asset]
+			if !seen {
+				isClosed = v.propertyClosed(acc.ID, t.Asset)
+				closed[t.Asset] = isClosed
+			}
+			if isClosed {
+				continue
+			}
+		}
 		amt, err := v.convTx(t, v.ccy)
 		if err != nil {
 			return 0, err
@@ -527,10 +552,19 @@ func (v *valuer) accountBasis(acc *domain.Account) (float64, error) {
 		return 0, err
 	}
 	basis += cash
-	// Only a property adopted through its estimate still needs a basis here.
-	// An explicit acquisition was included among the trades above.
+	// Only an open property adopted through its estimate still needs a basis
+	// here. An explicit acquisition was included among the trades above, and a
+	// property closed at zero contributes no basis at all (D61).
 	for _, p := range v.propertyPairs() {
 		if p.account.ID != acc.ID {
+			continue
+		}
+		isClosed, seen := closed[p.asset.ID]
+		if !seen {
+			isClosed = v.propertyClosed(acc.ID, p.asset.ID)
+			closed[p.asset.ID] = isClosed
+		}
+		if isClosed {
 			continue
 		}
 		opening, booked, err := v.propertyBasis(acc.ID, p.asset.ID)
