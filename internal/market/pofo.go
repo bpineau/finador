@@ -163,9 +163,11 @@ func (p *Pofo) latestBatch(ctx context.Context, refs []Ref, extended bool) Batch
 			symbols = append(symbols, ref.Symbol)
 		}
 	}
-	live := p.Client.LatestBatchLive(ctx, symbols)
+	var live map[string]marketdata.Quote
 	if extended {
 		live = p.Client.LatestBatchLiveExtended(ctx, symbols)
+	} else {
+		live = p.Client.LatestBatchLive(ctx, symbols)
 	}
 	out := BatchQuotes{Quotes: make(map[Ref]Quote, len(refs)), Errs: map[Ref]error{}}
 	for _, ref := range refs {

@@ -418,9 +418,11 @@ func TestPofoLatestBatch(t *testing.T) {
 func TestPofoLatestBatchExtended(t *testing.T) {
 	at := time.Date(2026, 6, 1, 17, 0, 0, 0, time.UTC)
 	extended := false
+	calls := 0
 	mux := http.NewServeMux()
 	yahooAuthMux(mux)
 	mux.HandleFunc("/v7/finance/quote", func(w http.ResponseWriter, r *http.Request) {
+		calls++
 		post := 0.0
 		if extended {
 			post = 561
@@ -438,11 +440,17 @@ func TestPofoLatestBatchExtended(t *testing.T) {
 	if q.Price != 561 || q.Session != SessionPost || !q.Extended() {
 		t.Fatalf("extended quote = %+v, want the labelled 561 post print", q)
 	}
+	if calls != 1 {
+		t.Fatalf("LatestBatchExtended made %d quote calls, want 1", calls)
+	}
 
 	// The regular batch never sees an off-hours print, even when one exists.
 	q = p.LatestBatch(context.Background(), []Ref{ref}).Quotes[ref]
 	if q.Price != 550 || q.Extended() {
 		t.Fatalf("regular quote = %+v, want the 550 regular print", q)
+	}
+	if calls != 2 {
+		t.Fatalf("total quote calls = %d, want 2", calls)
 	}
 }
 
