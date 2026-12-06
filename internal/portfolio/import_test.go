@@ -155,6 +155,29 @@ func TestEnsureAsset(t *testing.T) {
 	}
 }
 
+func TestImportCSVMatchesAssetsExactly(t *testing.T) {
+	b := domain.NewBook()
+	addAccount(t, b, "CTO Meridia", domain.USD)
+	if err := b.AddAsset(&domain.Asset{ID: "vt", Kind: domain.Security, Name: "VT", Ticker: "VT", Currency: domain.USD}); err != nil {
+		t.Fatal(err)
+	}
+	csv := "date,kind,account,asset,quantity,amount,currency\n2026-01-15,buy,CTO Meridia,V,10,2800,USD\n"
+	added, skipped, err := ImportCSV(b, strings.NewReader(csv))
+	if err != nil || added != 1 || skipped != 0 {
+		t.Fatalf("added=%d skipped=%d err=%v", added, skipped, err)
+	}
+	if len(b.Assets) != 2 {
+		t.Fatalf("expected V to be created alongside VT, got %d assets", len(b.Assets))
+	}
+	if b.Transactions[0].Asset == "vt" {
+		t.Fatalf("CSV row for V was booked onto VT")
+	}
+	v, err := b.AssetExact("V")
+	if err != nil || b.Transactions[0].Asset != v.ID {
+		t.Fatalf("expected transaction on new asset V, got %v (err=%v)", b.Transactions[0].Asset, err)
+	}
+}
+
 func TestImportPropagatesAmbiguity(t *testing.T) {
 	b := domain.NewBook()
 	// Pre-declare the account so the asset ambiguity is what we're testing.

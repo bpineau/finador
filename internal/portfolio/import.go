@@ -183,10 +183,11 @@ func ResolveAccount(b *domain.Book, ref string) (*domain.Account, error) {
 	return nil, fmt.Errorf("unknown account %q - declare it first with `finador account add %q`", ref, ref)
 }
 
-// EnsureAsset resolves an asset reference or creates a security with the
+// EnsureAsset resolves an exact asset reference or creates a security with the
 // reference as ticker; ambiguity always propagates instead of creating.
+// Prefix expansion is deliberately off so a CSV row naming "V" never binds to "VT".
 func EnsureAsset(b *domain.Book, ref string, ccy domain.Currency, group string) (*domain.Asset, error) {
-	if asset, err := b.Asset(ref); err == nil {
+	if asset, err := b.AssetExact(ref); err == nil {
 		return asset, nil
 	} else if !errors.Is(err, domain.ErrNotFound) {
 		return nil, err // ambiguity: don't mask it by creating
