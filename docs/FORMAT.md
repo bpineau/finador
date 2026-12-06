@@ -730,7 +730,9 @@ importance for financial safety:
    id). Unknown fields survive on disk, not across a concurrent editor - a field
    whose loss would be unsafe needs a version bump, not just rule 2.
 3. **A new `k` (or a changed meaning of an existing `k`) REQUIRES a version bump.**
-   A reader MUST treat an unknown `k` as a hard error. A financial ledger must never
+   A reader MUST treat an unknown `k` as a hard error. A new value of an enumerated
+   field (`tx.kind`, `asset.kind`, `acct.tax` mode) counts as a new `k` under this
+   rule and MUST be refused the same way. A financial ledger must never
    silently skip a record it does not understand - doing so could hide money.
    (Exception while v3 is **pre-release and unfrozen**: kinds may still be *added*
    to v3 without a bump. The `label` / `label-del` kinds were added this way. Once
