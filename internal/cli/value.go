@@ -98,9 +98,8 @@ func valueCmd(a *app) *cobra.Command {
 			// estimate needs no override: the valuation computes it from
 			// the cached proxy quotes and labels it itself.
 			overrides := map[domain.AssetID]portfolio.PriceOverride{}
-			var notes []string
 			if date == domain.Today() && ext {
-				overrides, notes = offHoursPrices(b, spot)
+				overrides = offHoursPrices(b, spot)
 			}
 			if len(whatIfs) > 0 {
 				// A disposable hypothesis outranks an observed price.
@@ -113,7 +112,10 @@ func valueCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			printValuation(cmd, scope, date, val, !gross, notes)
+			usedExtended := slices.ContainsFunc(val.Stale, func(s string) bool {
+				return strings.HasSuffix(s, offHoursSuffix)
+			})
+			printValuation(cmd, scope, date, val, !gross, usedExtended)
 			if len(whatIfs) > 0 {
 				base, err := portfolio.Value(b, scope, date, display, market.Converter{FX: b.Market.FX})
 				if err == nil {
@@ -182,16 +184,17 @@ func money(x float64, c domain.Currency) string {
 	return strconv.FormatFloat(x, 'f', 2, 64) + " " + string(c)
 }
 
+const offHoursSuffix = "(off-hours print, not a close)"
+
 // offHoursPrices turns the extended-hours prints of a spot pass into price
-// overrides - a throwaway valuation input, never a stored quote - plus one
-// note per instrument so no thin off-hours trade passes for a close.
-func offHoursPrices(b *domain.Book, spot market.SpotSummary) (map[domain.AssetID]portfolio.PriceOverride, []string) {
+// overrides - a throwaway valuation input, never a stored quote - carrying
+// their note so only overrides actually consumed by Value() are shown.
+func offHoursPrices(b *domain.Book, spot market.SpotSummary) map[domain.AssetID]portfolio.PriceOverride {
 	byID := map[domain.AssetID]*domain.Asset{}
 	for _, a := range b.Assets {
 		byID[a.ID] = a
 	}
 	prices := map[domain.AssetID]portfolio.PriceOverride{}
-	var notes []string
 	for id, q := range spot.Quotes {
 		asset, ok := byID[id]
 		if !ok || !q.Extended() || q.Price <= 0 {
@@ -202,21 +205,21 @@ func offHoursPrices(b *domain.Book, spot market.SpotSummary) (map[domain.AssetID
 		if q.Currency != "" && q.Currency != asset.Currency {
 			continue
 		}
-		// No Kind: the note below already names the session and the instant.
-		prices[id] = portfolio.PriceOverride{Price: q.Price}
-		notes = append(notes, fmt.Sprintf("%s: %s %s, %s (off-hours print, not a close)",
-			market.AssetLabel(asset), q.Session, q.Time.Local().Format("15:04 MST"),
-			money(q.Price, asset.Currency)))
+		prices[id] = portfolio.PriceOverride{
+			Price: q.Price,
+			Note: fmt.Sprintf("%s: %s %s, %s %s",
+				market.AssetLabel(asset), q.Session, q.Time.Local().Format("15:04 MST"),
+				money(q.Price, asset.Currency), offHoursSuffix),
+		}
 	}
-	slices.Sort(notes) // map iteration order must not shuffle the output
-	return prices, notes
+	return prices
 }
 
-func printValuation(cmd *cobra.Command, scope portfolio.Scope, date domain.Date, v portfolio.Valuation, net bool, extended []string) {
+func printValuation(cmd *cobra.Command, scope portfolio.Scope, date domain.Date, v portfolio.Valuation, net, extended bool) {
 	out := cmd.OutOrStdout()
 	// Said once, and only when an off-hours print really is inside the
 	// figures: a flag that changed nothing must not claim it did.
-	if len(extended) > 0 {
+	if extended {
 		fmt.Fprintf(out, "%s - %s (extended hours)\n", scope.Label, date)
 	} else {
 		fmt.Fprintf(out, "%s - %s\n", scope.Label, date)
@@ -239,9 +242,6 @@ func printValuation(cmd *cobra.Command, scope portfolio.Scope, date domain.Date,
 	}
 	_ = w.Flush()
 	errw := cmd.ErrOrStderr()
-	for _, s := range extended {
-		fmt.Fprintln(errw, "≈", s)
-	}
 	for _, s := range v.Stale {
 		fmt.Fprintln(errw, "≈", s)
 	}

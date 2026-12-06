@@ -154,3 +154,35 @@ func TestValueExtendedFromConfig(t *testing.T) {
 		t.Error("value --tree --extended must be refused")
 	}
 }
+
+// TestValueExtendedScopedOutStaysQuiet: an off-hours print for an asset outside
+// the requested scope (or superseded by --what-if) must neither show its note
+// nor label the header "(extended hours)".
+func TestValueExtendedScopedOutStaysQuiet(t *testing.T) {
+	db := bookWithTenShares(t)
+	run(t, db, "account", "add", "Livret A")
+	run(t, db, "cash", "set", "Livret A", "1000")
+	src := sessionSource{session: "pre", price: 600}
+
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		total string
+	}{
+		{"other account", []string{"value", "--account", "Livret A", "--gross", "--extended"}, "1000.00 EUR"},
+		{"excluded asset", []string{"value", "--exclude", "cw8", "--gross", "--extended"}, "1000.00 EUR"},
+		{"overridden by what-if", []string{"value", "--gross", "--extended", "--what-if", "cw8=700"}, "8000.00 EUR"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := runSession(t, src, db, tc.args...)
+			if !strings.Contains(out, tc.total) {
+				t.Errorf("total %s missing from:\n%s", tc.total, out)
+			}
+			for _, unwanted := range []string{"extended hours", "not a close"} {
+				if strings.Contains(out, unwanted) {
+					t.Errorf("unexpected %q in:\n%s", unwanted, out)
+				}
+			}
+		})
+	}
+}
