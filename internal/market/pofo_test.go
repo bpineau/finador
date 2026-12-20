@@ -22,6 +22,8 @@ func stubPofo(p *Pofo, base string) {
 	c.ChartBase, c.SearchBase, c.StooqBase = base, base, base
 	c.FTBase, c.BoursoramaBase, c.MorningstarBase = base, base, base
 	c.JustETFBase, c.EurostatBase, c.FredBase = base, base, base
+	c.FedBoardBase, c.DBnomicsBase, c.NYFedBase = base, base, base
+	c.ECBBase, c.CBOEBase, c.AirfundBase, c.IMGPBase = base, base, base, base
 	c.CookieBase = base // the quote batch needs Yahoo's cookie+crumb pair
 }
 
@@ -558,5 +560,65 @@ func TestPofoResolveKeepsQueryForPinnedFund(t *testing.T) {
 	}
 	if info.Name == "" {
 		t.Error("the pinned resolution should still carry a name")
+	}
+}
+
+// Bare tickers pinned to non-Yahoo sources in pofo's catalog (e.g. MTH -> FT)
+// must never be sent to Yahoo's v7 quote batch (where MTH is a USD US stock),
+// and any off-currency batch hit must fall through to the per-ref Latest path.
+func TestPofoLatestBatchSkipsNonYahooCatalogPinAndOffCurrency(t *testing.T) {
+	day := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	at := day.Add(17 * time.Hour)
+	var asked []string
+	mux := http.NewServeMux()
+	yahooAuthMux(mux)
+	mux.HandleFunc("/v7/finance/quote", func(w http.ResponseWriter, r *http.Request) {
+		syms := r.URL.Query().Get("symbols")
+		asked = append(asked, syms)
+		if strings.Contains(syms, "MTH") {
+			t.Errorf("catalog non-Yahoo pin MTH must not be sent to Yahoo quote batch: %q", syms)
+		}
+		// Uncatalogued ticker COLL collides with a USD equity on Yahoo.
+		fmt.Fprintf(w, `{"quoteResponse":{"result":[{"symbol":"COLL","currency":"USD","exchangeTimezoneName":"America/New_York","marketState":"CLOSED","regularMarketPrice":75,"regularMarketTime":%d}]}}`, at.Unix())
+	})
+	mux.HandleFunc("/data/chartapi/series", func(w http.ResponseWriter, r *http.Request) {
+		dates := make([]string, 70)
+		vals := make([]string, 70)
+		start := day.AddDate(0, 0, -69)
+		for i := range dates {
+			dates[i] = fmt.Sprintf("%q", start.AddDate(0, 0, i).Format("2006-01-02T00:00:00"))
+			vals[i] = fmt.Sprintf("%.2f", 80.0+float64(i)*(6.25/69.0))
+		}
+		fmt.Fprintf(w, `{"Dates":[%s],"Elements":[{"Currency":"EUR","ComponentSeries":[{"Type":"Close","Values":[%s]}]}]}`,
+			strings.Join(dates, ","), strings.Join(vals, ","))
+	})
+	mux.HandleFunc("/v1/finance/search", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("q") == "LU9990000099" {
+			fmt.Fprint(w, `{"quotes":[{"symbol":"COLL.PA","longname":"Test EUR ETF","quoteType":"ETF"}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"quotes":[]}`)
+	})
+	mux.HandleFunc("/v8/finance/chart/COLL.PA", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, chartCcy("COLL.PA", "EUR", day, 40, 42))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	p := NewPofo()
+	stubPofo(p, srv.URL)
+
+	mth := Ref{Symbol: "MTH", ISIN: "LU1686832194", Currency: domain.EUR}
+	coll := Ref{Symbol: "COLL", ISIN: "LU9990000099", Currency: domain.EUR}
+
+	got := p.LatestBatch(context.Background(), []Ref{mth, coll})
+
+	if len(asked) != 1 || asked[0] != "COLL" {
+		t.Fatalf("quote batch symbols = %q, want only [COLL]", asked)
+	}
+	if q, ok := got.Quotes[mth]; !ok || q.Currency != domain.EUR || q.Price != 86.25 {
+		t.Fatalf("MTH quote = %+v (ok=%v, err=%v), want EUR 86.25 from FT", q, ok, got.Errs[mth])
+	}
+	if q, ok := got.Quotes[coll]; !ok || q.Currency != domain.EUR || q.Price != 42 {
+		t.Fatalf("COLL quote = %+v (ok=%v, err=%v), want EUR 42 from ISIN fallback", q, ok, got.Errs[coll])
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"finador/internal/domain"
@@ -157,10 +158,16 @@ func (p *Pofo) LatestBatchExtended(ctx context.Context, refs []Ref) BatchQuotes 
 func (p *Pofo) latestBatch(ctx context.Context, refs []Ref, extended bool) BatchQuotes {
 	symbols := make([]string, 0, len(refs))
 	seen := map[string]bool{}
+	batchSym := make(map[Ref]string, len(refs))
 	for _, ref := range refs {
-		if ref.Symbol != "" && !seen[ref.Symbol] {
-			seen[ref.Symbol] = true
-			symbols = append(symbols, ref.Symbol)
+		sym, ok := batchYahooSymbol(ref)
+		if !ok {
+			continue
+		}
+		batchSym[ref] = sym
+		if !seen[sym] {
+			seen[sym] = true
+			symbols = append(symbols, sym)
 		}
 	}
 	var live map[string]marketdata.Quote
@@ -171,9 +178,12 @@ func (p *Pofo) latestBatch(ctx context.Context, refs []Ref, extended bool) Batch
 	}
 	out := BatchQuotes{Quotes: make(map[Ref]Quote, len(refs)), Errs: map[Ref]error{}}
 	for _, ref := range refs {
-		if q, ok := live[ref.Symbol]; ok {
-			out.Quotes[ref] = quoteOf(&q)
-			continue
+		if sym, ok := batchSym[ref]; ok {
+			if q, hit := live[sym]; hit &&
+				(ref.Currency == "" || q.Currency == "" || strings.EqualFold(q.Currency, string(ref.Currency))) {
+				out.Quotes[ref] = quoteOf(&q)
+				continue
+			}
 		}
 		q, err := p.latest(ctx, ref, extended)
 		if err != nil {
@@ -183,6 +193,43 @@ func (p *Pofo) latestBatch(ctx context.Context, refs []Ref, extended bool) Batch
 		out.Quotes[ref] = q
 	}
 	return out
+}
+
+// batchYahooSymbol returns the Yahoo symbol to query in the v7 live batch for
+// ref, or ("", false) when ref should go straight to the per-ref Latest path.
+// A bare ticker pinned in pofo's catalog to a non-Yahoo source (e.g. FT for
+// MTH/MTI/DBMFE, Airfund for FCPEs, iMGP for issuer NAVs) is excluded so a
+// colliding US equity on Yahoo is never queried in its place.
+func batchYahooSymbol(ref Ref) (string, bool) {
+	if ref.Symbol == "" {
+		return "", false
+	}
+	if strings.ContainsAny(ref.Symbol, ".=^:") {
+		return ref.Symbol, true
+	}
+	a, ok := catalogAsset(ref)
+	if !ok {
+		return ref.Symbol, true
+	}
+	if a.Source != "" && a.Source != "yahoo" {
+		return "", false
+	}
+	if a.Source == "yahoo" && a.Symbol != "" {
+		if ref.Currency != "" && a.Currency != "" && !strings.EqualFold(a.Currency, string(ref.Currency)) {
+			return "", false
+		}
+		return a.Symbol, true
+	}
+	return ref.Symbol, true
+}
+
+func catalogAsset(ref Ref) (datasets.Asset, bool) {
+	if ref.ISIN != "" {
+		if a, ok := marketdata.Lookup(ref.ISIN); ok {
+			return a, true
+		}
+	}
+	return marketdata.Lookup(ref.Symbol)
 }
 
 // Intraday returns 5-minute ticks for the current trading day. Yahoo is
