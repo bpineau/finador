@@ -200,7 +200,7 @@ func (s *Server) refreshOnce(ctx context.Context) { s.refresh2(ctx, 0, true) }
 // refreshSpotIfStale refreshes only the live quotes, and only when the last
 // pass is older than maxAge. This is the page-load path: one batched call,
 // bounded, no daily fetch. The daily pass is deliberately left to the ticker -
-// it walks a per-instrument fallback chain (Yahoo, then FT, then Morningstar,
+// it walks a per-instrument fallback chain (Yahoo, then FT,
 // each with its own timeout), which is minutes of blocking on a bad day and
 // has nothing to say about a price that moved since this morning.
 func (s *Server) refreshSpotIfStale(ctx context.Context, maxAge time.Duration) {

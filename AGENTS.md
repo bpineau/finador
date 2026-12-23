@@ -22,7 +22,7 @@ Consumers, and how changes propagate:
 | `cmd/finador` | the CLI, the primary interface | this repo |
 | `finador serve` | a zero-JavaScript web UI, binds 127.0.0.1, same engine | this repo |
 | `../finador-android` | an independent Kotlin phone client | mirrors THIS repo: format and numbers are specified here, ported there, `../finador-android/scripts/crossimpl.sh` proves the two read each other's files |
-| `github.com/bpineau/pofo` (checkout `../pofo`) | the generic library: market data fetching (Yahoo -> FT -> Morningstar), performance math, chart rendering | finador DEPENDS on it, by TAG. A generic math or fetching bug is fixed in pofo, tagged there, and go.mod repointed here; a finador-flavour bug is fixed in the thin facade (`market`, `perf`, `chart`) |
+| `github.com/bpineau/pofo` (checkout `../pofo`) | the generic library: market data fetching (Yahoo -> FT; Morningstar disabled by default), performance math, chart rendering | finador DEPENDS on it, by TAG. A generic math or fetching bug is fixed in pofo, tagged there, and go.mod repointed here; a finador-flavour bug is fixed in the thin facade (`market`, `perf`, `chart`) |
 
 The CLI and the phone client read and write the **same ledger in a private
 GitHub repo** (Contents API, one commit per save). That is what forces the

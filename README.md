@@ -691,18 +691,15 @@ the synced history.
 
 ### Atypical assets (funds by ISIN)
 
-Yahoo Finance is the primary quote source (ticker-based). When Yahoo doesn't cover an asset, finador automatically falls back - **by ISIN** - to two additional providers on every `finador refresh`:
+Yahoo Finance is the primary quote source (ticker-based). When Yahoo doesn't cover an asset, finador automatically falls back - **by ISIN** - to **Financial Times** (`markets.ft.com`), which covers a wide range of European funds (SICAV/OPCVM). Morningstar is kept in `pofo` but disabled by default after its public view token was revoked.
 
-1. **Financial Times** (`markets.ft.com`) - covers a wide range of European funds (SICAV/OPCVM).
-2. **Morningstar via Boursorama** - resolves the ISIN to a Morningstar `0P…` id through Boursorama's fund search, then fetches the daily NAV from `tools.morningstar.fr`.
-
-The chain is: **Yahoo → FT → Morningstar**. The first provider that returns data wins; a provider that can't find the asset signals `ErrNotCovered` and the chain falls through transparently.
+The default chain is: **Yahoo -> FT**. The first provider that returns data wins; a provider that can't find the asset signals `ErrNotCovered` and the chain falls through transparently.
 
 **Typical usage - a French/Luxembourg fund:**
 
 ```sh
 finador asset add "Convex AM Europe Small" --isin LU1111111111
-finador refresh    # priced via FT or Morningstar automatically
+finador refresh    # priced via FT automatically
 ```
 
 **Honest limitation - French employee-savings funds (FCPE/PEE).** Funds distributed through employer plans (an FCPE share class) are identified by an internal AMF code that is _not_ a real ISIN and is not listed on any public quote source. No provider in the chain covers them. Value them manually:
@@ -711,7 +708,7 @@ finador refresh    # priced via FT or Morningstar automatically
 finador asset set "FCPE Halcyon Équilibre" 4250.00 --account "PEE Halcyon"
 ```
 
-All three providers are implemented with no extra dependency - stdlib HTTP and `regexp` only.
+All providers are implemented with no extra dependency - stdlib HTTP and `regexp` only.
 
 ### Web: `serve`
 
@@ -1136,7 +1133,7 @@ one repo. Local mode stays the default and the fallback.
 - KDF: Argon2id, time=3, memory=64 MiB. Parameters are bounds-checked before
   derivation, so a forged file cannot OOM the process.
 - No telemetry, no external resources. The only network calls are the quote
-  sources (Yahoo, then FT and Morningstar as fallbacks; never with `--offline`)
+  sources (Yahoo, then FT as fallback; never with `--offline`)
   and, in GitHub mode, the GitHub Contents API that syncs the encrypted file.
 
 Implementation notes and trade-offs are journaled in

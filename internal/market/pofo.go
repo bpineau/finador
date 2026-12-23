@@ -16,7 +16,7 @@ import (
 
 // Pofo is the standard Source, backed by the pofo marketdata client: the
 // same multi-source resolution and download chain (Yahoo, then Financial
-// Times, then Morningstar via Boursorama) finador used to carry itself,
+// Times; Morningstar is disabled by default) finador used to carry itself,
 // plus pofo's pinned catalog of common assets. The client is cache-less on
 // purpose: plaintext quote files on disk would reveal the holdings the
 // encrypted book protects; the book stores the series and fetches
@@ -137,7 +137,7 @@ func quoteOf(q *marketdata.Quote) Quote {
 // LatestBatch fetches the freshest price of many instruments: one live
 // Yahoo quote call keyed on the declared tickers (the quote API answers
 // exact symbols - no resolution, no twin-listing substitution), then the
-// per-ref Latest fallback (ISIN first: FT/Morningstar NAV) for the rest.
+// per-ref Latest fallback (ISIN first: FT NAV) for the rest.
 // Every fallback failure is reported rather than dropped: the batch call
 // can fail as a whole (an expired crumb, a throttled host) and the caller
 // must be able to say so instead of quietly serving stale closes.
